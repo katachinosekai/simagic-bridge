@@ -105,6 +105,21 @@ class SetupChecks(unittest.TestCase):
         self.denied.update((node, os.R_OK | os.W_OK) for node in (raw, self.uinput))
         self.assertEqual(setup.check_requirements(), setup.SetupStatus(permissions=("wheel", "uinput")))
 
+    def test_connection_ignores_other_devices_and_tracks_supported_device_access(self):
+        self.assertEqual(setup.wheel_connection(), setup.WheelConnection(()))
+        self.wheel(1, "Alpha EVO")
+        self.assertEqual(setup.wheel_connection(), setup.WheelConnection(()))
+        _, raw = self.wheel(2, "Alpha")
+        with patch.object(os, "open", side_effect=AssertionError("monitor must not open devices")):
+            present = setup.wheel_connection()
+            self.assertEqual(len(present.devices), 1)
+            self.assertEqual(present.permissions, ())
+            self.denied.add((raw, os.R_OK | os.W_OK))
+            limited = setup.wheel_connection()
+            self.assertEqual(limited.devices, present.devices)
+            self.assertEqual(limited.permissions, ("wheel",))
+        self.imports.assert_not_called()
+
     def test_bubblewrap_must_be_executable(self):
         self.wheel(1)
         self.denied.add((self.bwrap, os.X_OK))

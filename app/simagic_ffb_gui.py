@@ -15,8 +15,10 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from bridge_state import bridge_lock_held
 from gts_lighting_widget import GtsLightingWidget
 from setting_help import InfoButton, add_help_row
+from setup_requirements import wheel_connection
 from update_widget import UpdateWidget
 from wheelbase_widget import WheelbaseWidget
 
@@ -51,6 +53,8 @@ COMPATIBILITY_MODELS = ("Alpha", "Alpha Mini", "Alpha Ultimate")
 IDENTIFICATION_ERROR = ("Could not identify a single original SIMAGIC Alpha-series wheelbase. "
                         "Check normal USB mode and device read access.")
 CHECK_TIMEOUT_MS = 5000
+WHEEL_POLL_MS = 750
+WHEEL_NODE_WAIT_POLLS = 4
 STOP_GRACE_MS = 3000
 
 
@@ -126,6 +130,11 @@ class BridgeWindow(QWidget):
         self.decoder = self.new_decoder()
         self.compatibility_report = None
         self.load_settings_after_check = False
+        self._wheel_observation = None
+        self._checked_connection = None
+        self._wheel_node_wait = 0
+        self.wheel_monitor = QTimer(self, interval=WHEEL_POLL_MS)
+        self.wheel_monitor.timeout.connect(self.poll_wheel)
 
         self.bridge = QProcess(self)
         self.bridge.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -322,10 +331,50 @@ class BridgeWindow(QWidget):
         idle = controls_available and not self.wheelbase_settings.busy and not self.gts_lighting.busy
         compatibility_blocked = (self.compatibility_report is not None
                                  and self.compatibility_report.get("trial_allowed") is not True)
-        self.start_button.setEnabled(idle and not self.closing and not compatibility_blocked)
+        connection = self._wheel_observation
+        pending = connection is not None and connection != self._checked_connection
+        access_blocked = connection is not None and bool(connection.permissions)
+        self.start_button.setEnabled(idle and not self.closing and not compatibility_blocked
+                                     and not pending and not access_blocked)
         self.check_button.setEnabled(idle and not self.closing)
         self.copy_report_button.setEnabled(self.compatibility_report is not None
+                                           and not pending
                                            and self.wheel_check.state() == QProcess.ProcessState.NotRunning)
+
+    def start_wheel_monitor(self):
+        self._wheel_observation = wheel_connection()
+        self._wheel_node_wait = WHEEL_NODE_WAIT_POLLS
+        self.wheel_monitor.start()
+
+    def poll_wheel(self):
+        if self.closing:
+            return
+        connection = wheel_connection()
+        if connection is None:
+            return
+        if connection != self._wheel_observation:
+            self._wheel_observation = connection
+            self._wheel_node_wait = WHEEL_NODE_WAIT_POLLS
+            self.wheel_status.setText("Wheel connection changed. Waiting to refresh…")
+            self.wheel_status.setToolTip("")
+            self.update_actions()
+            return
+        if connection == self._checked_connection or not self.check_button.isEnabled():
+            return
+        if connection.waiting_for_nodes and self._wheel_node_wait:
+            self._wheel_node_wait -= 1
+            return
+        try:
+            if bridge_lock_held():
+                return
+        except OSError:
+            return
+        if connection.devices:
+            self.check_wheel()
+        else:
+            self._checked_connection = connection
+            message = "No supported SIMAGIC wheel connected."
+            self.show_compatibility_result(message, {"error": message})
 
     def copy_command(self):
         QApplication.clipboard().setText(self.command.text())
@@ -335,6 +384,7 @@ class BridgeWindow(QWidget):
         if not self.check_button.isEnabled():
             return
         self.load_settings_after_check = load_settings
+        self._checked_connection = self._wheel_observation
         self.wheel_status.setText("Checking wheel…")
         self.wheel_status.setToolTip("")
         self.copy_report_button.setText("Copy compatibility report")
@@ -344,8 +394,20 @@ class BridgeWindow(QWidget):
     def show_compatibility_result(self, label, report):
         load_settings = self.load_settings_after_check
         self.load_settings_after_check = False
+        connection = self._wheel_observation
+        if connection is not None and connection != self._checked_connection and not self.closing:
+            return
+        details = [report["error"]] if report.get("error") else []
+        if connection is not None:
+            if connection.permissions:
+                label = f"{label} Device access required."
+                details.append("Allow access to " + " and ".join(
+                    {"wheel": "the SIMAGIC wheel", "uinput": "the virtual input device"}[key]
+                    for key in connection.permissions
+                ) + ".")
+            details.extend(connection.notices)
         self.wheel_status.setText(label)
-        self.wheel_status.setToolTip(report.get("error", ""))
+        self.wheel_status.setToolTip("\n".join(details))
         self.compatibility_report = report
         self.update_actions()
         if self.closing:
@@ -485,6 +547,7 @@ class BridgeWindow(QWidget):
             return
         if all(process.state() == QProcess.ProcessState.NotRunning
                for process in (self.bridge, self.wheel_check)):
+            self.wheel_monitor.stop()
             super().closeEvent(event)
         else:
             event.ignore()
@@ -510,6 +573,7 @@ def main(argv=None):
     app = QApplication([sys.argv[0]])
     window = BridgeWindow(arguments.probe, arguments.runner)
     window.show()
+    window.start_wheel_monitor()
     window.check_wheel(load_settings=True)
     return app.exec()
 

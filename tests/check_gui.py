@@ -13,6 +13,7 @@ from PySide6.QtCore import QProcess, Qt
 from PySide6.QtWidgets import QApplication, QLabel
 
 from simagic_ffb_gui import BridgeWindow, IDENTIFICATION_ERROR, main, steam_command
+from setup_requirements import WheelConnection
 
 
 PROTON_ASSIGNMENTS = (
@@ -295,6 +296,98 @@ class BridgeWindowTest(unittest.TestCase):
         self.assertEqual(self.window.wheel_status.text(), "Wheel could not be identified")
         self.window.copy_report_button.click()
         self.assertEqual(json.loads(self.app.clipboard().text()), {"error": IDENTIFICATION_ERROR})
+
+    def test_automatic_refresh_coalesces_reconnect_and_preserves_wheelbase_edits(self):
+        wheel = Path("/sys/devices/usb/wheel")
+        initial = WheelConnection(((wheel, ("Alpha Mini", 10)),))
+        reconnected = WheelConnection(((wheel, ("Alpha Mini", 11)),))
+        settings = self.window.wheelbase_settings
+        snapshot = SimpleNamespace(model="Alpha Mini", firmware="v195", values={"max_angle": 900})
+        settings._show_snapshot(snapshot)
+        settings.inputs["max_angle"].setValue(920)
+        with (
+            patch("simagic_ffb_gui.wheel_connection", return_value=initial) as observe,
+            patch("simagic_ffb_gui.bridge_lock_held", return_value=False),
+            patch.object(settings, "refresh") as refresh_settings,
+        ):
+            self.window.start_wheel_monitor()
+            self.window.wheel_monitor.stop()
+            self.check_wheel()
+            with patch.object(self.window, "check_wheel", wraps=self.window.check_wheel) as check:
+                self.window.poll_wheel()
+                self.window.poll_wheel()
+                check.assert_not_called()
+
+                observe.return_value = WheelConnection(())
+                self.window.poll_wheel()
+                observe.return_value = reconnected
+                self.window.poll_wheel()
+                check.assert_not_called()
+
+                self.window.poll_wheel()
+                self.wait_for(lambda: self.window.copy_report_button.isEnabled())
+                self.window.poll_wheel()
+                check.assert_called_once_with()
+        refresh_settings.assert_not_called()
+        self.assertIs(settings._snapshot, snapshot)
+        self.assertEqual(settings.inputs["max_angle"].value(), 920)
+
+    def test_automatic_refresh_defers_until_external_bridge_releases_wheel(self):
+        connected = WheelConnection(((Path("/sys/devices/usb/wheel"), ("Alpha Mini", 10)),))
+        with (
+            patch("simagic_ffb_gui.wheel_connection", return_value=WheelConnection(())) as observe,
+            patch("simagic_ffb_gui.bridge_lock_held", return_value=True) as held,
+            patch.object(self.window, "check_wheel") as check,
+        ):
+            self.window.start_wheel_monitor()
+            self.window.wheel_monitor.stop()
+            observe.return_value = connected
+            self.window.poll_wheel()
+            self.window.poll_wheel()
+            check.assert_not_called()
+            self.assertFalse(self.window.start_button.isEnabled())
+            held.return_value = False
+            self.window.poll_wheel()
+            check.assert_called_once_with()
+
+    def test_automatic_refresh_waits_for_input_device_nodes(self):
+        devices = ((Path("/sys/devices/usb/wheel"), ("Alpha Mini", 10)),)
+        with (
+            patch("simagic_ffb_gui.wheel_connection", return_value=WheelConnection(())) as observe,
+            patch("simagic_ffb_gui.bridge_lock_held", return_value=False),
+            patch.object(self.window, "check_wheel") as check,
+        ):
+            self.window.start_wheel_monitor()
+            self.window.wheel_monitor.stop()
+            observe.return_value = WheelConnection(devices, waiting_for_nodes=True)
+            self.window.poll_wheel()
+            self.window.poll_wheel()
+            check.assert_not_called()
+            observe.return_value = WheelConnection(devices)
+            self.window.poll_wheel()
+            self.window.poll_wheel()
+            check.assert_called_once_with()
+
+    def test_automatic_refresh_updates_permission_and_disconnect_status(self):
+        devices = ((Path("/sys/devices/usb/wheel"), ("Alpha Mini", 10)),)
+        with (
+            patch("simagic_ffb_gui.wheel_connection", return_value=WheelConnection(devices)) as observe,
+            patch("simagic_ffb_gui.bridge_lock_held", return_value=False),
+        ):
+            self.window.start_wheel_monitor()
+            self.window.wheel_monitor.stop()
+            self.check_wheel()
+            for permissions in (("uinput",), ()):
+                observe.return_value = WheelConnection(devices, permissions)
+                self.window.poll_wheel()
+                self.window.poll_wheel()
+                self.wait_for(lambda: self.window.copy_report_button.isEnabled())
+                self.assertEqual(self.window.start_button.isEnabled(), not permissions)
+            observe.return_value = WheelConnection(())
+            self.window.poll_wheel()
+            self.window.poll_wheel()
+        self.assertEqual(self.window.wheel_status.text(), "No supported SIMAGIC wheel connected.")
+        self.assertFalse(self.window.start_button.isEnabled())
 
     def test_close_cancels_in_progress_wheel_check(self):
         self.probe.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")

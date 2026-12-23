@@ -56,9 +56,9 @@ new permissions.
 
 1. Extract the bundle and open **Simagic Bridge**. Keep the `app/` folder
    beside the executable.
-2. The app checks for a wheelbase when it opens, reading the model and HID
-   descriptor without opening motor output. Click **Check wheel** to retry
-   after connecting or changing the wheelbase.
+2. The app checks the wheelbase when it opens and after you connect or
+   reconnect it. The check reads the model, USB layout, and device access.
+   You can also run it manually with **Check wheel**.
 3. Use **Copy compatibility report** and paste the result into a
    [GitHub issue](https://github.com/katachinosekai/simagic-bridge/issues/new).
    The report includes the model, USB revision, and descriptor hash.
