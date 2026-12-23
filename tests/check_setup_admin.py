@@ -19,13 +19,13 @@ class SetupAdminTest(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        self.rules = root / "udev"
-        self.rules.mkdir()
+        self.rules = root / "etc" / "udev" / "rules.d"
+        self.rules.mkdir(parents=True)
         self.dnf = root / "dnf"
         self.udevadm = root / "udevadm"
         for program in (self.dnf, self.udevadm):
             program.touch(mode=0o700)
-        self.start_patch(patch.multiple(admin, DNF=self.dnf, UDEVADM=self.udevadm,
+        self.start_patch(patch.multiple(admin, DNF=self.dnf, UDEVADM=self.udevadm, _UDEVADM_FALLBACKS=(),
                                        RULES_DIRECTORY=self.rules))
         self.os_release = self.start_patch(patch.object(admin.platform, "freedesktop_os_release",
                                                         return_value={"ID": "nobara"}))
@@ -118,6 +118,41 @@ class SetupAdminTest(unittest.TestCase):
         self.assertTrue(wheel.is_symlink())
         self.assertEqual(uinput.read_text(), "# Existing policy\n")
         self.child.assert_not_called()
+
+    def test_local_install_creates_only_the_standard_local_directories(self):
+        self.rules.rmdir()
+        self.rules.parent.rmdir()
+        self.os_release.return_value = {"ID": "cachyos"}
+        self.assertEqual(self.request("permissions", "wheel", "uinput"), 0)
+        self.assertEqual({rule.name for rule in self.rules.iterdir()}, {entry[0] for entry in admin.RULES.values()})
+        self.assertFalse(self.rules.stat().st_mode & 0o022)
+        self.assertFalse(self.rules.parent.stat().st_mode & 0o022)
+        self.child.assert_called_once()
+
+    def test_untrusted_rules_directory_stops_before_creating_files(self):
+        self.rules.rmdir()
+        writable = self.rules.parents[2] / "other"
+        writable.mkdir()
+        self.rules.symlink_to(writable, target_is_directory=True)
+        self.assertEqual(self.request("permissions", "wheel"), 1)
+        self.assertEqual(list(writable.iterdir()), [])
+        self.rules.unlink()
+        self.rules.mkdir()
+        self.rules.parent.chmod(0o777)
+        self.assertEqual(self.request("permissions", "uinput"), 1)
+        self.assertEqual(list(self.rules.iterdir()), [])
+        self.child.assert_not_called()
+
+    def test_udevadm_uses_fixed_alternate_path_or_leaves_rules_unwritten(self):
+        self.udevadm.unlink()
+        self.assertEqual(self.request("permissions", "wheel"), 1)
+        self.assertEqual(list(self.rules.iterdir()), [])
+        self.child.assert_not_called()
+        alternate = self.udevadm.with_name("udevadm-alternate")
+        alternate.touch(mode=0o700)
+        with patch.object(admin, "_UDEVADM_FALLBACKS", (alternate,)):
+            self.assertEqual(self.request("permissions", "wheel"), 0)
+        self.assertEqual(self.child.call_args.args[0], [str(alternate), "control", "--reload-rules"])
 
     def test_reload_retries_without_overwriting_the_installed_rule(self):
         wheel = self.rules / admin.RULES["wheel"][0]

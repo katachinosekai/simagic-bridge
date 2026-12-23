@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile
 DNF = Path("/usr/bin/dnf")
 DEVICE_PERMISSIONS_PACKAGE = "simagic-bridge-device-permissions"
 UDEVADM = Path("/usr/bin/udevadm")
+_UDEVADM_FALLBACKS = (Path("/usr/sbin/udevadm"), Path("/bin/udevadm"), Path("/sbin/udevadm"))
 RULES_DIRECTORY = Path("/etc/udev/rules.d")
 PACKAGES = {"pyside6": "python3-pyside6", "evdev": "python3-evdev", "bubblewrap": "bubblewrap"}
 
@@ -59,6 +60,13 @@ def package_names(missing: Iterable[str]) -> tuple[str, ...] | None:
     return tuple(PACKAGES[key] for key in keys)
 
 
+def udevadm_command() -> Path | None:
+    for program in (UDEVADM, *_UDEVADM_FALLBACKS):
+        if program.is_file() and os.access(program, os.X_OK):
+            return program
+    return None
+
+
 def _run(program: Path, *arguments: str):
     subprocess.run(
         [str(program), *arguments], check=True, cwd="/", stdin=subprocess.DEVNULL,
@@ -93,14 +101,30 @@ def _write_rule(path: Path, content: bytes):
                 raise
 
 
+def _verify_rule_directory(directory: Path):
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise PermissionError(f"{directory} is not an administrator-controlled directory.")
+
+
+def _prepare_rule_directory():
+    config = RULES_DIRECTORY.parent
+    _verify_rule_directory(config.parent)
+    for directory in (config, RULES_DIRECTORY):
+        directory.mkdir(mode=0o755, exist_ok=True)
+        _verify_rule_directory(directory)
+
+
 def _grant_permissions(keys):
-    if not UDEVADM.is_file() or not os.access(UDEVADM, os.X_OK):
+    udevadm = udevadm_command()
+    if udevadm is None:
         raise OSError("This system does not have the udevadm required to reload device rules.")
+    _prepare_rule_directory()
     rules = [(RULES_DIRECTORY / RULES[key][0], RULES[key][1].encode("ascii")) for key in keys]
     new_rules = [(path, content) for path, content in rules if not _rule_exists(path, content)]
     for path, content in new_rules:
         _write_rule(path, content)
-    _run(UDEVADM, "control", "--reload-rules")
+    _run(udevadm, "control", "--reload-rules")
     if "wheel" in keys:
         print("Reconnect the SIMAGIC wheel to apply its new permissions.")
     if "uinput" in keys:

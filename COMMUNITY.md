@@ -12,29 +12,35 @@ and input libraries, Bubblewrap, and device access before opening.
 On Fedora and Nobara, **Install requirements** lists the missing packages
 and asks for approval before requesting system authentication. The package
 manager downloads them from the distribution's configured repositories
-and writes its output to a setup log. The release archive contains the
-bridge and installer. Runtime dependencies are installed separately.
+and writes its output to a setup log. On other distributions, install
+missing runtime dependencies using your distribution's package instructions.
 
 ### Allow device access
 
-If device access is missing, **Install device permissions** explains the
-changes before asking for administrator approval. On Fedora and Nobara,
-the package manager checks the signature of the device permissions RPM
-using the system's trusted keys. The package adds two udev rules under
-`/usr/lib/udev/rules.d/` so the active local desktop session can access
-supported Alpha wheels and create virtual input devices through `/dev/uinput`.
+If device access is missing, Bridge shows which udev rules it needs before
+asking for administrator approval. On Fedora and Nobara, it can install the
+signed permissions RPM when available. DNF verifies the signature using
+the system's trusted keys and installs the rules in `/usr/lib/udev/rules.d/`.
+
+On other desktops with udev and Polkit, **Set up device access** can put the
+needed rules in `/etc/udev/rules.d/`. This includes Debian, Ubuntu, Linux
+Mint, Arch, CachyOS, Manjaro, and openSUSE. On Bazzite, open the Bridge on
+the host desktop so it can configure the host's udev. The local installer
+keeps any existing custom rules. The wheel rule enables supported Alpha
+devices, and the virtual input rule gives the active desktop session access
+to `/dev/uinput`.
 
 Reconnect the wheel or restart as instructed. Open Simagic Bridge again
 to recheck access. The bridge and Steam wrapper run under your own account.
-To remove the permissions package, run
+To remove the RPM-installed rules, run
 `sudo dnf remove simagic-bridge-device-permissions`, then reconnect the
-wheel and restart to refresh device permissions.
+wheel and restart to refresh device permissions. For local rules, remove the
+Bridge files installed under `/etc/udev/rules.d/`, reload udev, and follow
+the same reconnect or restart steps.
 
 ### Manual device access setup
 
-Use the optional setup helper if the signed permissions RPM is unavailable
-through your configured package sources or release. Confirm the source of a
-package signing key with your administrator before trusting it.
+Use the setup helper when the desktop approval prompt is unavailable.
 
 An administrator can copy `app/setup_admin.py` from a verified copy of the
 release kept in an administrator-controlled directory. Run the following
