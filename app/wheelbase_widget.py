@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 import wheelbase_presets
 import wheelbase_settings
+from setting_help import InfoButton, add_help_row
 
 
 FIRMWARE_DOWNLOAD_URL = "https://simagic.com/pages/download-center"
@@ -110,15 +111,16 @@ class WheelbaseWidget(QWidget):
         self.preset.currentIndexChanged.connect(self._update_controls)
         presets_layout.addWidget(self.preset, 1)
         self.load_preset = QPushButton("Load")
-        self.load_preset.setToolTip("Stage the selected preset for review before applying it to the wheelbase.")
         self.load_preset.clicked.connect(self._load_preset)
         self.save_preset = QPushButton("Save as…")
-        self.save_preset.setToolTip("Save the displayed settings as a local preset.")
         self.save_preset.clicked.connect(self._save_preset)
         self.delete_preset = QPushButton("Delete")
         self.delete_preset.clicked.connect(self._delete_preset)
-        for button in (self.load_preset, self.save_preset, self.delete_preset):
-            presets_layout.addWidget(button)
+        presets_layout.addWidget(self.load_preset)
+        presets_layout.addWidget(InfoButton("Load preset", "Stage the selected preset for review before applying it."))
+        presets_layout.addWidget(self.save_preset)
+        presets_layout.addWidget(InfoButton("Save preset", "Save the displayed settings as a local preset."))
+        presets_layout.addWidget(self.delete_preset)
         layout.addWidget(presets)
 
         settings_body = QWidget()
@@ -127,6 +129,7 @@ class WheelbaseWidget(QWidget):
         settings_layout.setColumnStretch(0, 1)
         settings_layout.setColumnStretch(1, 1)
         self.inputs = {}
+        self.setting_help = {}
         for index, (title, keys) in enumerate(SETTING_GROUPS):
             settings_group = QGroupBox(title)
             form = QFormLayout(settings_group)
@@ -136,12 +139,9 @@ class WheelbaseWidget(QWidget):
                 field.setKeyboardTracking(False)
                 field.setRange(minimum, maximum)
                 field.setAccessibleName(label)
-                tooltip = SETTING_TOOLTIPS[key]
-                field.setToolTip(tooltip)
                 field.valueChanged.connect(self._edited)
                 self.inputs[key] = field
-                form.addRow(label, field)
-                form.labelForField(field).setToolTip(tooltip)
+                self.setting_help[key] = add_help_row(form, label, field, SETTING_TOOLTIPS[key])
             row, column = divmod(index, 2)
             settings_layout.addWidget(settings_group, row, column)
         scroll = QScrollArea()

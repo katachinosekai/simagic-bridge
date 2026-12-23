@@ -23,10 +23,9 @@ PYTHONPATH=app python3 tests/check_probe.py
    physical steering, switch back to your regular controls preset.
 
 The launcher defaults to DKMS-style effect encoding and game-controlled
-firmware gain. Pass `--trial` for the temporary 20% firmware gain limit
-used in the live trial, or use `--balanced` as the first option for the
-previous bounded software mapping. The unrestricted mode has undergone
-the small-pulse bench check only. Use `--timeout SECONDS` to override the
+firmware gain on Alpha wheelbases with the matching output layout. Pass
+`--trial` for the temporary 20% firmware gain limit. Use
+`--timeout SECONDS` to override the
 30-minute timeout. Logs go to
 `~/.local/state/assetto-corsa-ffb/bridge.log` by default.
 

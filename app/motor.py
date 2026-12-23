@@ -89,9 +89,9 @@ def damper_report(values, gain, *, native=False):
     return report(0x03, BLOCKS[e.FF_DAMPER], 0, *struct.pack("<6h", *params))
 
 
-def output_profile(event_path, *, alpha_trial, local_gain=False):
+def output_profile(event_path, *, alpha_trial, local_gain=False, native=False):
     profile = select_wheel(event_path)
-    eligible = profile.trial_allowed if alpha_trial else profile.verified
+    eligible = profile.trial_allowed if alpha_trial or native else profile.verified
     if local_gain:
         eligible = profile.trial_allowed and local_gain_enabled(profile.diagnostics())
     if not eligible or profile.raw_path is None:
@@ -101,15 +101,15 @@ def output_profile(event_path, *, alpha_trial, local_gain=False):
 
 
 class HidOutput:
-    def __init__(self, event_path, *, expected_usb, alpha_trial=False, local_gain=False):
-        profile = output_profile(event_path, alpha_trial=alpha_trial, local_gain=local_gain)
+    def __init__(self, event_path, *, expected_usb, alpha_trial=False, local_gain=False, native=False):
+        profile = output_profile(event_path, alpha_trial=alpha_trial, local_gain=local_gain, native=native)
         if (str(profile.usb_path), profile.usb_inode) != expected_usb:
             raise ValueError("The selected USB wheel changed before opening motor output")
         path = profile.raw_path
         self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
         try:
             identity = struct.unpack("=Ihh", ioctl(self.fd, HIDIOCGRAWINFO, bytes(8)))
-            current = output_profile(event_path, alpha_trial=alpha_trial, local_gain=local_gain)
+            current = output_profile(event_path, alpha_trial=alpha_trial, local_gain=local_gain, native=native)
             node = os.fstat(self.fd)
             if (identity != HID_USB_ALPHA or current != profile or not stat.S_ISCHR(node.st_mode)
                     or node.st_rdev != path.stat().st_rdev):

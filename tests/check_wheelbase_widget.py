@@ -1,5 +1,6 @@
 """Exercise the Wheelbase Settings panel without connecting to a wheel."""
 
+from html import unescape
 from tempfile import TemporaryDirectory
 from threading import Event, get_ident
 from time import monotonic, sleep
@@ -54,14 +55,15 @@ class WheelbaseWidgetTest(unittest.TestCase):
         self.widget.refresh_button.click()
         self.wait_for(lambda: not self.widget.busy)
 
-    def test_setting_descriptions_are_available_on_the_field_and_label(self):
+    def test_setting_descriptions_are_available_on_information_buttons(self):
         self.assertEqual(self.widget.inputs.keys(), wheelbase_settings.SETTINGS.keys())
         for key, field in self.widget.inputs.items():
             with self.subTest(setting=key):
-                label = field.parentWidget().layout().labelForField(field)
-                self.assertTrue(field.toolTip())
-                self.assertEqual(label.toolTip(), field.toolTip())
-                self.assertTrue(label.isEnabled())
+                info = self.widget.setting_help[key]
+                self.assertFalse(field.toolTip())
+                self.assertTrue(info.accessibleDescription())
+                self.assertIn(info.accessibleDescription(), unescape(info.toolTip()))
+                self.assertTrue(info.isEnabled())
 
     def test_refresh_reads_model_firmware_and_values_without_writing(self):
         self.assertFalse(self.widget.apply_button.isEnabled())

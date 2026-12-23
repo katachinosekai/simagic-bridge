@@ -2,9 +2,8 @@
 
 This Linux x86-64 build detects original SIMAGIC Alpha, Alpha Mini, and
 Alpha Ultimate wheelbases in normal USB mode. Normal force feedback has been
-verified on the Alpha Ultimate. Other models and firmware versions are
-candidates for the compatibility trial when their complete HID output
-layout matches.
+verified on the Alpha Ultimate. The bridge enables full force feedback on
+Alpha-series wheelbases when their complete HID output layout matches.
 
 ## Set up requirements
 
@@ -53,29 +52,25 @@ new permissions.
 
 ## Try force feedback
 
-1. If your wheel is eligible, select **Alpha Compatibility Force Test** under
-   **Force mapping**. Set any Steam launch helpers you normally use.
+1. Leave **Force mapping** on **Full force feedback (DKMS)** to use the game's
+   gain setting. Choose **DKMS trial (20% gain)** to try a lower gain limit.
 2. Copy the generated option into the game's **Properties → Launch Options**
    and start an offline session. Steam hides the physical wheel from the
-   game and starts the bridge in the background. It can also reuse a trial
+   game by default and starts the bridge in the background. It can also reuse a
    bridge you started in the window if its force mapping matches the command.
 3. Check steering, buttons, force feedback, and that the force stops when
    the session ends. Report your model, USB revision, game, and what you felt.
 
-The default trial limits force commands in software and preserves the
-wheelbase's current gain. On eligible unverified profiles, **Use game-controlled
-gain** switches to normal game-controlled force limits on the next bridge
-start. Turning it off restores the bounded trial. Your choice is saved locally
-for that model, USB revision, and descriptor. The GUI and the `--alpha-local`
-Steam launch option use the same setting. The separate `--alpha-trial` option
-always uses bounded output.
-
-An output-layout mismatch leaves the compatibility report available for
-diagnosis.
+The bridge checks the wheel's output layout before enabling force feedback.
+You can copy the compatibility report if the check finds a mismatch.
+If you already use a saved Steam command with a legacy force option, copy a
+fresh command from the GUI to switch to the new default.
 
 ## Steam launch options
 
-**Bridge** controls the wheel and force mapping. **Steam Helpers** adds
+Use **Run from the GUI** to start or stop the bridge from the window.
+**Steam launch options** generates a command that starts the bridge in
+the background when Steam launches the game. **Steam Helpers** adds
 MangoHud, GameMode, or OBS Game Capture to the generated command. Under
 **Proton Options**, you can enable a Proton log, use the WineD3D OpenGL
 fallback, disable Fsync or NTSync, or disable Xalia's gamepad navigation for
@@ -147,13 +142,18 @@ tested. The firmware link opens SIMAGIC's download center.
 ## GTS lighting
 
 On a locally verified GTS profile, open **GTS Lighting** with SimPro and
-the bridge stopped. Read the profile to edit brightness, each of the seven
+the bridge stopped. Read the profile, then select a button on the wheel
+diagram or by its physical location in the dropdown. You can edit brightness, each of the seven
 RGB buttons' saved effects and colors, and nine RPM thresholds. Stage changes must keep the
 original order and ties, including the saved redline, to preserve the
 wheel's color layout. Button effect playback depends on the telemetry sender.
 The app verifies the enrolled profile before writing and reads back the
 complete profile afterward. Other profiles require separate verification
 with SimPro.
+
+If the wheel reports a profile that differs from its saved enrollment,
+restore the enrolled profile in SimPro. Close SimPro and select **Read lighting**
+again.
 
 Profiles with a verified pair of SimPro captures can also edit each LED's
 normal and redline colors, switch the redline effect on or off, and set its

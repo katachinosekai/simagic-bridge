@@ -421,7 +421,7 @@ def main():
                 if lifetime_fd is not None and supervisor.poll(0):
                     raise KeyboardInterrupt
                 physical = HidOutput(path, expected_usb=physical_usb, alpha_trial=alpha_trial,
-                                     local_gain=local_gain)
+                                     local_gain=local_gain, native=args.dkms_force and args.live)
                 try:
                     if args.dkms_force:
                         logging.info("Configured SimPro force strength: %d%%", physical.base_strength())

@@ -138,7 +138,7 @@ class DiscoveryChecks(unittest.TestCase):
                 self.assertFalse(match.verified)
                 self.assertTrue(match.output_matches)
                 self.assertTrue(match.trial_allowed)
-                self.assertEqual(match.diagnostics()["eligibility"], "test-only")
+                self.assertEqual(match.diagnostics()["eligibility"], "compatible")
 
     def test_no_trial_for_mismatched_output_or_missing_descriptor(self):
         changes = ULTIMATE_DESCRIPTOR.replace(OUTPUT_1, b"", 1)

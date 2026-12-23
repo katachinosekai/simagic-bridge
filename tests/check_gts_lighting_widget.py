@@ -47,12 +47,19 @@ class GtsLightingWidgetTest(unittest.TestCase):
         self.widget.refresh_button.click()
         self.wait_for(lambda: not self.widget.busy)
 
-    def test_color_descriptions_are_available_on_the_field_and_label(self):
-        for field in (self.widget.current_color, self.widget.color):
-            label = field.parentWidget().layout().labelForField(field)
-            self.assertIn("B4", field.toolTip())
-            self.assertEqual(label.toolTip(), field.toolTip())
-            self.assertTrue(label.isEnabled())
+    def test_color_descriptions_are_available_on_information_buttons(self):
+        for field, info in ((self.widget.current_color, self.widget.saved_color_help),
+                            (self.widget.color, self.widget.color_help)):
+            self.assertFalse(field.toolTip())
+            self.assertIn("Upper right (B4)", info.accessibleDescription())
+            self.assertTrue(info.isEnabled())
+
+    def test_profile_mismatch_leaves_editing_disabled_and_explains_recovery(self):
+        self.read.side_effect = ValueError("The GTS lighting profile does not match the local enrollment")
+        self.refresh()
+        self.assertIn("Restore the enrolled profile", self.widget.status.text())
+        self.assertFalse(self.widget.apply_button.isEnabled())
+        self.assertFalse(any(marker.isEnabled() for marker in self.widget.wheel_map.markers.values()))
 
     def test_initial_read_and_confirmed_apply_show_verified_color(self):
         self.read.assert_not_called()
@@ -66,7 +73,7 @@ class GtsLightingWidgetTest(unittest.TestCase):
             [self.widget.color.itemText(i) for i in range(self.widget.color.count())],
             ["Red", "Orange", "Yellow", "Green", "Blue", "Cyan", "Purple", "White", "Off"],
         )
-        self.assertIn("B4 lighting effect", self.widget.color.toolTip())
+        self.assertIn("Upper right (B4)", self.widget.color_help.accessibleDescription())
         self.assertFalse(self.widget.apply_button.isEnabled())
         self.widget.color.setCurrentText("Off")
         self.assertEqual(self.widget.current_color.text(), "Blue")
@@ -75,7 +82,7 @@ class GtsLightingWidgetTest(unittest.TestCase):
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as question:
             self.widget.apply_button.click()
         self.apply.assert_not_called()
-        self.assertIn("B4 color from Blue to Off", question.call_args.args[2])
+        self.assertIn("Upper right (B4) color from Blue to Off", question.call_args.args[2])
         self.assertEqual(question.call_args.args[-1], QMessageBox.StandardButton.Cancel)
 
         def confirm_dialog():
@@ -146,16 +153,17 @@ class GtsLightingWidgetTest(unittest.TestCase):
         self.read.return_value = original
         self.refresh()
         self.assertEqual(self.widget.button.count(), 7)
-        self.widget.button.setCurrentIndex(self.widget.button.findData("B1"))
+        self.widget.wheel_map.markers["B1"].click()
         self.widget.color.setCurrentText("Red")
         self.widget.effect.setCurrentText("ABS")
         self.widget.button.setCurrentIndex(self.widget.button.findData("B4"))
+        self.assertTrue(self.widget.wheel_map.markers["B4"].isChecked())
         self.widget.color.setCurrentText("Off")
-        self.widget.button.setCurrentIndex(self.widget.button.findData("B1"))
+        self.widget.wheel_map.markers["B1"].click()
         self.assertEqual(self.widget.current_color.text(), "White")
         self.assertEqual(self.widget.color.currentText(), "Red")
         self.assertEqual(self.widget.effect.currentText(), "ABS")
-        self.assertIn("B1", self.widget.color.toolTip())
+        self.assertIn("B1", self.widget.color_help.toolTip())
         setting = gts_lighting.ButtonLighting("Red", "ABS")
         snapshots["B1"] = setting
         snapshots["B4"] = replace(b4, color="Off")
@@ -165,9 +173,9 @@ class GtsLightingWidgetTest(unittest.TestCase):
             self.widget.apply_button.click()
         self.wait_for(lambda: not self.widget.busy)
         self.apply.assert_called_once_with(original, color="Off", buttons={"B1": setting})
-        for change in ("B1 color from White to Red", "B1 effect from Static to ABS", "B4 color from Blue to Off"):
+        for change in ("Lower right (B1) color from White to Red", "Lower right (B1) effect from Static to ABS", "Upper right (B4) color from Blue to Off"):
             self.assertIn(change, question.call_args.args[2])
-        self.assertEqual(self.widget.button.currentText(), "B1 (lower right)")
+        self.assertEqual(self.widget.button.currentText(), "Lower right (B1)")
         self.assertEqual(self.widget.current_color.text(), "Red")
         self.assertFalse(self.widget.apply_button.isEnabled())
 

@@ -83,11 +83,11 @@ def canonical_model(name):
 
 def select_wheel():
     usb = root / "selected-usb"
+    verified = os.environ.get("RUNNER_UNVERIFIED") != "1"
+    layout_matches = os.environ.get("RUNNER_TRIAL_ALLOWED", "1" if verified else "0") == "1"
     report = dict(model="Alpha Mini", usb_id="0483:0522", usb_revision="0210",
                   descriptor_sha256=os.environ.get("RUNNER_DESCRIPTOR", "a" * 64),
-                  verified=os.environ.get("RUNNER_UNVERIFIED") != "1",
-                  trial_allowed=os.environ.get("RUNNER_TRIAL_ALLOWED") == "1",
-                  output_matches=os.environ.get("RUNNER_TRIAL_ALLOWED") == "1")
+                  verified=verified, trial_allowed=layout_matches, output_matches=layout_matches)
     return SimpleNamespace(event_path=Path("/dev/input/event44"), usb_path=usb,
                            usb_inode=usb.stat().st_ino, model=report["model"],
                            verified=report["verified"], trial_allowed=report["trial_allowed"],
@@ -441,6 +441,13 @@ class SteamRunnerTest(unittest.TestCase):
         self.assertIn(b"reusing terminal bridge", result.stderr)
         self.assertFalse((self.root / "bridge").exists())
         self.assertIsNone(manual.poll())
+
+    def test_compatible_alpha_uses_native_mapping_by_default(self):
+        self.env.update(RUNNER_TRIAL_ALLOWED="1", RUNNER_UNVERIFIED="1")
+        result = self.run_wrapper()
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertIn("--dkms-force", self.wait_for("bridge"))
+        self.assertTrue(self.wait_for("bridge-stopped"))
 
     def test_modes_reject_unapproved_profiles_before_starting_game_or_bridge(self):
         self.env["RUNNER_UNVERIFIED"] = "1"
