@@ -16,10 +16,10 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
 ## Wheel support
 
 - **Alpha Ultimate** — Force feedback verified on the tested USB layout.
-  The app also supports wheelbase settings and lighting for an enrolled GTS
-  Leather profile.
+  Wheelbase settings were tested on firmware v195. Lighting was tested on
+  a GTS Leather wheel with an enrolled profile.
 - **Alpha and Alpha Mini** — Detected by the wheel check. The app offers a
-  [compatibility trial](COMMUNITY.md#try-force-feedback) when the wheel's
+  [compatibility trial](COMMUNITY.md#alpha-and-alpha-mini-compatibility) when the wheel's
   USB output layout matches.
 
 ## Games tested
@@ -39,19 +39,21 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
 3. Choose your options, click **Copy**, and paste the command into the
    game's **Properties → Launch Options** in Steam.
 
-## Screenshots
+## Explore the app
 
-![Bridge tab with wheel compatibility, start and stop controls, and an example log](docs/images/bridge-window.png)
+<a href="https://katachinosekai.github.io/simagic-bridge/"><img src="docs/images/bridge-window.png" width="460" alt="Open the interactive Simagic Bridge app gallery"></a>
 
-*Bridge tab with a sample Alpha Ultimate session.*
-
-![Steam Helpers and Proton Options with GameMode and logging selected](docs/images/steam-launch-options.png)
-
-*Steam launch options with GameMode and Proton logging selected.*
+[Open the interactive gallery](https://katachinosekai.github.io/simagic-bridge/) to see the Bridge, Steam options, Wheelbase Settings, and GTS Lighting. Use the arrow keys to move between images.
 
 [Wheelbase settings](COMMUNITY.md#wheelbase-settings)
 · [GTS lighting](COMMUNITY.md#gts-lighting)
 · [Development and diagnostics](docs/development.md)
+
+## System services and changes
+
+The bridge runs under your account when you start it from the app or Steam.
+Optional setup uses your existing package manager and device permission
+rules. [How the bridge talks to the wheel and what setup changes](docs/how-it-works.md)
 
 ## AI contribution
 

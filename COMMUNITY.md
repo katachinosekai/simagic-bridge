@@ -41,17 +41,22 @@ An administrator can also apply either rule directly with
 or by selecting `uinput` in place of `wheel`. Follow the output to apply the
 new permissions.
 
-## Run the wheel check
+## Share your wheelbase info
 
 1. Extract the bundle and open **Simagic Bridge**. Keep the `app/` folder
    beside the executable.
 2. The app checks for a wheelbase when it opens, reading the model and HID
    descriptor without opening motor output. Click **Check wheel** to retry
    after connecting or changing the wheelbase.
-3. Use **Copy compatibility report** to share the result. The report
-   includes the model, USB revision, and descriptor hash.
+3. Use **Copy compatibility report** and paste the result into a
+   [GitHub issue](https://github.com/katachinosekai/simagic-bridge/issues/new).
+   The report includes the model, USB revision, and descriptor hash, which
+   helps document compatibility for other wheel owners.
 
-## Try force feedback
+## Alpha and Alpha Mini compatibility
+
+Use this check on an original Alpha or Alpha Mini. It also applies to an
+Alpha Ultimate when the app offers the compatibility test for its profile.
 
 1. If your wheel is eligible, select **Alpha Compatibility Force Test** under
    **Force mapping**. Set any Steam launch helpers you normally use.
