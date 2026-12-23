@@ -16,6 +16,7 @@ from time import sleep
 from alpha_profile import WheelProfile
 from bridge_state import reserve_wheel_access
 from gts_rpm_matrix import RpmPalette, palette_from_pair, render_matrix
+from wheelbase_backups import save_gts_report_backup
 from wheelbase_settings import (
     _FIRMWARE_OFFSET, _current_profile, _device, _read_status, _require_same_device, _supports_writes,
 )
@@ -292,13 +293,12 @@ def _save_enrollment(enrollment: str | _PaletteEnrollment) -> None:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
 
-def _upgrade_enrollment(signature: str, report: bytes) -> str:
+
+def _upgraded_enrollment(signature: str, report: bytes) -> str:
     """Authorize precisely the additional fields derived from an enrolled report."""
-    if signature != profile_signature(report) or signature != _enrolled_signature():
+    if signature != profile_signature(report):
         raise ValueError("The GTS lighting profile does not match the local enrollment")
-    upgraded = _extended_signature(report)
-    _save_enrollment(upgraded)
-    return upgraded
+    return _extended_signature(report)
 
 
 def _check_simpro_closed() -> None:
@@ -616,6 +616,7 @@ def apply_lighting(
                 for offset in _BRIGHTNESS_OFFSETS:
                     updated[offset] = brightness
             updated[_STAGE_THRESHOLDS] = bytes(thresholds)
+            backup = None
             try:
                 pending = None
                 migrate_buttons = bool(button_changes) and not current.compatible_preset and not _uses_all_buttons(signature)
@@ -638,14 +639,23 @@ def apply_lighting(
                 elif migrate_buttons:
                     pending = _extended_signature(report, all_buttons=True)
                 elif expanded_edit and not (_uses_all_buttons(signature) or signature.startswith(_V2_PREFIX)):
-                    _check_simpro_closed()
-                    signature = _upgrade_enrollment(signature, report)
+                    pending = _upgraded_enrollment(signature, report)
                 expected = bytes(updated)
                 result = _snapshot(fd, profile, expected, pending or signature,
                                    allow_changed_rpm=True, allow_compatible_preset=current.compatible_preset)
-                if pending is not None:
+                if pending is not None or expected != report:
                     _check_simpro_closed()
-                    if migrate_buttons and signature != _enrolled_signature():
+                if expected != report:
+                    directory = enrollment_path().with_name("gts-lighting-backups")
+                    try:
+                        backup = save_gts_report_backup(directory, report)
+                    except OSError as error:
+                        raise OSError(f"Could not save a GTS lighting backup in {directory}. "
+                                      f"The apply was canceled. {error}") from error
+                    if _get_stable_profile(fd, profile) != report:
+                        raise ValueError("The GTS lighting profile changed while saving the backup")
+                if pending is not None:
+                    if signature != _enrolled_signature():
                         raise ValueError("The GTS lighting profile does not match the local enrollment")
                     _save_enrollment(pending)
                 if expected != report:
@@ -653,4 +663,5 @@ def apply_lighting(
                     _readback(fd, profile, expected)
                 return result
             except (OSError, ValueError) as error:
-                raise OSError(f"{error}. Read GTS lighting again before retrying") from error
+                backup_message = f" Before-change GTS lighting backup: {backup}." if backup is not None else ""
+                raise OSError(f"{error}.{backup_message} Read GTS lighting again before retrying") from error

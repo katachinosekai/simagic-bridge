@@ -37,11 +37,15 @@ def _directory(*, create=False):
     if not config_home.is_absolute():
         config_home = Path.home() / ".config"
     directory = config_home / "assetto-corsa-ffb" / "wheelbase-backups"
+    return _private_directory(directory, "wheelbase backup", create=create)
+
+
+def _private_directory(directory: Path, label: str, *, create: bool) -> Path:
     if create:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or not _private(info):
-        raise PermissionError("The wheelbase backup directory must be private")
+        raise PermissionError(f"The {label} directory must be private")
     return directory
 
 
@@ -61,14 +65,26 @@ def save_backup(snapshot):
     values = _validate_settings(snapshot.values)
     record = {"version": _VERSION, "wheelbase": scope, "settings": values}
     name = f"{datetime.now(timezone.utc):{_STAMP_FORMAT}}-{uuid4().hex}.json"
-    directory = _directory(create=True)
-    target = directory / (_prefix(scope) + name)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
-                                     prefix="backup-", delete=False) as file:
+    target = _directory(create=True) / (_prefix(scope) + name)
+    data = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    _save_private_backup(target, data)
+    return name
+
+
+def save_gts_report_backup(directory: Path, report: bytes) -> Path:
+    """Save the complete raw GTS report before applying a hardware edit."""
+    directory = _private_directory(directory, "GTS lighting backup", create=True)
+    target = directory / f"{datetime.now(timezone.utc):{_STAMP_FORMAT}}-{uuid4().hex}.bin"
+    _save_private_backup(target, report)
+    return target
+
+
+def _save_private_backup(target: Path, data: bytes) -> None:
+    directory = target.parent
+    with tempfile.NamedTemporaryFile(dir=directory, prefix="backup-", delete=False) as file:
         temporary = Path(file.name)
         try:
-            json.dump(record, file, sort_keys=True)
-            file.write("\n")
+            file.write(data)
             file.flush()
             os.fsync(file.fileno())
             file.close()
@@ -81,7 +97,6 @@ def save_backup(snapshot):
             os.fsync(fd)
         finally:
             os.close(fd)
-    return name
 
 
 def _read_backup(path, snapshot):

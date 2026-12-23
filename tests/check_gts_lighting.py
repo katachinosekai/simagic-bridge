@@ -64,6 +64,7 @@ class LightingTest(unittest.TestCase):
         self.incomplete_write = None
 
         self.enrollment = lighting.enrollment_path()
+        self.backups = self.enrollment.with_name("gts-lighting-backups")
         self.enrollment.parent.mkdir()
         self.enrollment.write_text(lighting.profile_signature(self.profile) + "\n", encoding="ascii")
         self.enrollment.chmod(0o600)
@@ -415,6 +416,7 @@ class LightingTest(unittest.TestCase):
         self.assertEqual(changed.rpm_colors, normal)
         self.assertEqual(lighting.read_lighting(), changed)
         self.assertEqual(self.writes, [])
+        self.assertFalse(self.backups.exists())
         lighting.apply_lighting(changed, rpm_redline_enabled=False)
         self.assertEqual(self.profile[161:164], bytes((0x75,)) * 3)
 
@@ -494,6 +496,63 @@ class LightingTest(unittest.TestCase):
             lighting.apply_color(snapshot, "Pink")
         self.assertEqual(self.opens, [os.O_RDONLY, os.O_RDONLY])
         self.assertEqual(self.writes, [])
+        self.assertFalse(self.backups.exists())
+
+    def test_full_private_backup_exists_before_sending_each_changed_report(self):
+        snapshot = lighting.read_lighting()
+        old_backups = set()
+        for color in ("Red", "White"):
+            before = bytes(self.profile)
+            send_profile = lighting._send_profile
+
+            def check_backup_then_send(*args):
+                backups = set(self.backups.glob("*.bin")) - old_backups
+                self.assertEqual(len(backups), 1)
+                backup = backups.pop()
+                self.assertEqual(backup.read_bytes(), before)
+                self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(self.backups.stat().st_mode & 0o777, 0o700)
+                old_backups.add(backup)
+                send_profile(*args)
+
+            with patch.object(lighting, "_send_profile", side_effect=check_backup_then_send):
+                snapshot = lighting.apply_color(snapshot, color)
+        self.assertEqual(set(self.backups.iterdir()), old_backups)
+
+    def test_backup_failure_cancels_write_and_enrollment_migration(self):
+        snapshot = lighting.read_lighting()
+        original = self.enrollment.read_bytes()
+        with patch.object(os, "fsync", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "Could not save .* backup.*apply was canceled.*disk full"):
+                lighting.apply_lighting(snapshot, brightness=10)
+        self.assertEqual(self.enrollment.read_bytes(), original)
+        self.assertEqual(self.writes, [])
+        self.assertEqual(list(self.backups.iterdir()), [])
+
+    def test_backup_directory_must_be_private(self):
+        snapshot = lighting.read_lighting()
+        self.backups.mkdir(mode=0o755)
+        with self.assertRaisesRegex(OSError, "GTS lighting backup directory must be private"):
+            lighting.apply_color(snapshot, "Red")
+        self.assertEqual(list(self.backups.iterdir()), [])
+        self.assertEqual(self.writes, [])
+
+    def test_report_changed_while_saving_backup_cancels_write(self):
+        snapshot = lighting.read_lighting()
+        before = bytes(self.profile)
+        save_backup = lighting.save_gts_report_backup
+
+        def save_backup_then_change_report(*args):
+            backup = save_backup(*args)
+            self.profile[54] = 0x23
+            return backup
+
+        with patch.object(lighting, "save_gts_report_backup", side_effect=save_backup_then_change_report):
+            with self.assertRaisesRegex(OSError, "profile changed while saving the backup"):
+                lighting.apply_color(snapshot, "Red")
+        self.assertEqual(self.writes, [])
+        backup, = self.backups.iterdir()
+        self.assertEqual(backup.read_bytes(), before)
 
     def test_nondefault_base_smoothness_allows_lighting_on_verified_usb_revision(self):
         self.status[6] = 2
@@ -573,10 +632,14 @@ class LightingTest(unittest.TestCase):
 
     def test_short_write_stops_without_sending_later_parts_or_retrying(self):
         snapshot = lighting.read_lighting()
+        before = bytes(self.profile)
         self.incomplete_write = 3
-        with self.assertRaisesRegex(OSError, "Incomplete GTS lighting write.*Read GTS lighting again"):
+        with self.assertRaisesRegex(OSError, "Incomplete GTS lighting write.*Read GTS lighting again") as raised:
             lighting.apply_color(snapshot, "Red")
         self.assertEqual(len(self.writes), 3)
+        backup, = self.backups.iterdir()
+        self.assertIn(f"Before-change GTS lighting backup: {backup}", str(raised.exception))
+        self.assertEqual(backup.read_bytes(), before)
 
     def test_readback_must_confirm_color_and_every_other_byte(self):
         snapshot = lighting.read_lighting()
