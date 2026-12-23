@@ -6,7 +6,6 @@ base_dir=$(dirname -- "$launcher")
 if [ "${1-}" = "--help" ] || [ "${1-}" = "-h" ]; then
     printf '%s\n' 'Start the Assetto Corsa SIMAGIC bridge. Launch the game separately.' \
         'Default: DKMS-style effect reports and game-controlled firmware gain.' \
-        'First argument --balanced: use the previous bounded software mapping.' \
         'Use --trial for the temporary 20% firmware gain limit.'
     exec python3 "$base_dir/wheel_probe.py" --help
 fi

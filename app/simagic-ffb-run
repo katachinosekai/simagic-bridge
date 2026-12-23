@@ -45,7 +45,7 @@ FORCE_MODE_NAMES = {
 def parse_args(argv):
     parser = argparse.ArgumentParser(
         description="Start or reuse the SIMAGIC bridge and run a foreground game command.",
-        usage="%(prog)s [--trial | --balanced | --alpha-trial | --alpha-local] "
+        usage="%(prog)s [--trial] "
               "[--native-identity | --hide-physical | --virtual-identity] "
               "[--gts-rpm ac [--gts-max-rpm RPM]] "
               "-- COMMAND [ARG ...]",
@@ -55,11 +55,11 @@ def parse_args(argv):
     mode.add_argument("--trial", dest="force_mode", action="store_const", const=ForceMode.DKMS_TRIAL,
                       help="Limit firmware gain to 20%%")
     mode.add_argument("--balanced", dest="force_mode", action="store_const", const=ForceMode.BALANCED,
-                      help="Use the bounded software mapping")
+                      help=argparse.SUPPRESS)
     mode.add_argument("--alpha-trial", dest="force_mode", action="store_const", const=ForceMode.ALPHA_TRIAL,
-                      help="Use the bounded Alpha hardware trial")
+                      help=argparse.SUPPRESS)
     mode.add_argument("--alpha-local", dest="force_mode", action="store_const", const=ForceMode.ALPHA_LOCAL,
-                      help="Use the saved gain setting for the connected compatible Alpha wheel")
+                      help=argparse.SUPPRESS)
     wheel = parser.add_mutually_exclusive_group()
     wheel.add_argument("--native-identity", dest="wheel_mode", action="store_const", const="native",
                        help="Mirror the selected Alpha wheel identity and hide the physical wheel (default)")
@@ -240,12 +240,8 @@ def main():
                 profile = select_wheel()
             except (OSError, ValueError) as error:
                 raise ValueError(f"{error}. Run wheel_probe.py --compatibility-report for details") from error
-            if args.force_mode in (ForceMode.ALPHA_TRIAL, ForceMode.ALPHA_LOCAL):
-                if not profile.trial_allowed:
-                    raise ValueError(f"{profile.model} has no approved bounded trial profile. "
-                                     "Run wheel_probe.py --compatibility-report for details")
-            elif not profile.verified:
-                raise ValueError(f"{profile.model} is not verified for this mode. "
+            if not profile.trial_allowed or (args.force_mode is ForceMode.BALANCED and not profile.verified):
+                raise ValueError(f"{profile.model} has no compatible output layout for this mode. "
                                  "Run wheel_probe.py --compatibility-report for details")
             reusable = matching_bridge(profile, args.force_mode)
             ready = reusable is not None

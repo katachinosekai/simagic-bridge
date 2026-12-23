@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from importlib import import_module
 import os
+from pathlib import Path
 import stat
 
 import alpha_profile as alpha
@@ -16,6 +17,14 @@ class SetupStatus:
     notices: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class WheelConnection:
+    devices: tuple[tuple[Path, tuple[str, int]], ...]
+    permissions: tuple[str, ...] = ()
+    notices: tuple[str, ...] = ()
+    waiting_for_nodes: bool = False
+
+
 def _can_import(*modules: str) -> bool:
     try:
         for module in modules:
@@ -25,11 +34,12 @@ def _can_import(*modules: str) -> bool:
     return True
 
 
-def _wheel_access() -> tuple[bool, list[str]]:
-    try:
-        wheels = alpha._usb_candidates()
-    except (OSError, RuntimeError):
-        return False, ["Cannot read SIMAGIC wheel identification from sysfs."]
+def _wheel_access(wheels=None) -> tuple[bool, list[str]]:
+    if wheels is None:
+        try:
+            wheels = alpha._usb_candidates()
+        except (OSError, RuntimeError):
+            return False, ["Cannot read SIMAGIC wheel identification from sysfs."]
     if not wheels:
         return False, ["Connect an original SIMAGIC Alpha, Alpha Mini or Alpha Ultimate in normal USB mode."]
     if len(wheels) != 1:
@@ -80,6 +90,28 @@ def _uinput_access() -> tuple[bool, list[str]]:
     return False, ["/dev/uinput is unavailable. Check that the uinput kernel module is loaded."]
 
 
+def _device_requirements(wheel_access):
+    wheel_denied, wheel_notices = wheel_access
+    uinput_denied, uinput_notices = _uinput_access()
+    permissions = tuple(key for key, denied in (("wheel", wheel_denied), ("uinput", uinput_denied))
+                        if denied)
+    return permissions, tuple(wheel_notices + uinput_notices)
+
+
+def wheel_connection() -> WheelConnection | None:
+    """Observe supported USB identities and local device access without opening the wheel."""
+    try:
+        wheels = alpha._usb_candidates()
+    except (OSError, RuntimeError):
+        return None
+    if not wheels:
+        return WheelConnection(())
+    wheel_access = _wheel_access(wheels)
+    permissions, notices = _device_requirements(wheel_access)
+    waiting = len(wheels) == 1 and not wheel_access[0] and bool(wheel_access[1])
+    return WheelConnection(tuple(sorted(wheels.items())), permissions, notices, waiting)
+
+
 def check_requirements() -> SetupStatus:
     """Check the current Python environment and device access for this user."""
     missing = []
@@ -90,8 +122,5 @@ def check_requirements() -> SetupStatus:
     if not (BUBBLEWRAP.is_file() and os.access(BUBBLEWRAP, os.X_OK)):
         missing.append("bubblewrap")
 
-    wheel_denied, wheel_notices = _wheel_access()
-    uinput_denied, uinput_notices = _uinput_access()
-    permissions = tuple(key for key, denied in (("wheel", wheel_denied), ("uinput", uinput_denied))
-                        if denied)
-    return SetupStatus(tuple(missing), permissions, tuple(wheel_notices + uinput_notices))
+    permissions, notices = _device_requirements(_wheel_access())
+    return SetupStatus(tuple(missing), permissions, notices)

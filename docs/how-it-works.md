@@ -20,8 +20,8 @@ EAC kernel.
 ## Wheelbase settings and lighting
 
 The app reads settings over the wheelbase's USB connection. If you confirm
-an edit, it sends the settings change and reads the wheelbase again to
-check the result. Wheelbase settings were tested on the Alpha Ultimate
+an edit, it saves a local backup, sends the settings change, and reads the
+wheelbase again to check the result. Wheelbase settings were tested on the Alpha Ultimate
 with firmware v195. Lighting was tested on an enrolled GTS Leather profile.
 
 ## System services and changes
@@ -44,11 +44,12 @@ your system's existing polkit authentication service to authorize DNF to
 install missing packages. These are `python3-pyside6`, `python3-evdev`,
 and `bubblewrap`.
 
-**When you approve device access.** If an administrator has installed the
-optional setup helper, it can add two udev rules under `/etc/udev/rules.d/`
-with your approval. The rules grant the active local session access to the
-matching wheel and to `/dev/uinput`. The helper asks the existing udev service
-to reload those rules. Follow the setup prompt to reconnect the wheel or
-restart if necessary.
+**When you approve device access.** On Linux desktops with udev and Polkit,
+the app shows which rules it needs before requesting administrator approval.
+It can install them under `/etc/udev/rules.d/` and ask the existing udev
+service to reload them. The rules enable access to matching Alpha wheel
+devices and let the active desktop session use `/dev/uinput`. Fedora and
+Nobara can also use a trusted signed permissions RPM when one is available.
+Follow the prompt to reconnect the wheel or restart if needed.
 
 [Setup and device permissions](../COMMUNITY.md#set-up-requirements)

@@ -2,9 +2,8 @@
 
 This Linux x86-64 build detects original SIMAGIC Alpha, Alpha Mini, and
 Alpha Ultimate wheelbases in normal USB mode. Normal force feedback has been
-verified on the Alpha Ultimate. Other models and firmware versions are
-candidates for the compatibility trial when their complete HID output
-layout matches.
+verified on the Alpha Ultimate. The bridge enables full force feedback on
+Alpha-series wheelbases when their complete HID output layout matches.
 
 ## Set up requirements
 
@@ -13,17 +12,35 @@ and input libraries, Bubblewrap, and device access before opening.
 On Fedora and Nobara, **Install requirements** lists the missing packages
 and asks for approval before requesting system authentication. The package
 manager downloads them from the distribution's configured repositories
-and writes its output to a setup log. The release archive contains the
-bridge and installer. Runtime dependencies are installed separately.
+and writes its output to a setup log. On other distributions, install
+missing runtime dependencies using your distribution's package instructions.
 
-If the check finds a device-permission issue, it describes the applicable
-udev rule. Once an administrator has installed the optional setup helper,
-the app asks separately before requesting approval to apply each rule.
-Reconnect the wheel or restart the computer as instructed. You can rerun the
-check by reopening the app. The bridge and Steam wrapper run under your own
-account.
+### Allow device access
 
-### Install the device setup helper
+If device access is missing, Bridge shows which udev rules it needs before
+asking for administrator approval. On Fedora and Nobara, it can install the
+signed permissions RPM when available. DNF verifies the signature using
+the system's trusted keys and installs the rules in `/usr/lib/udev/rules.d/`.
+
+On other desktops with udev and Polkit, **Set up device access** can put the
+needed rules in `/etc/udev/rules.d/`. This includes Debian, Ubuntu, Linux
+Mint, Arch, CachyOS, Manjaro, and openSUSE. On Bazzite, open the Bridge on
+the host desktop so it can configure the host's udev. The local installer
+keeps any existing custom rules. The wheel rule enables supported Alpha
+devices, and the virtual input rule gives the active desktop session access
+to `/dev/uinput`.
+
+Reconnect the wheel or restart as instructed. Open Simagic Bridge again
+to recheck access. The bridge and Steam wrapper run under your own account.
+To remove the RPM-installed rules, run
+`sudo dnf remove simagic-bridge-device-permissions`, then reconnect the
+wheel and restart to refresh device permissions. For local rules, remove the
+Bridge files installed under `/etc/udev/rules.d/`, reload udev, and follow
+the same reconnect or restart steps.
+
+### Manual device access setup
+
+Use the setup helper when the desktop approval prompt is unavailable.
 
 An administrator can copy `app/setup_admin.py` from a verified copy of the
 release kept in an administrator-controlled directory. Run the following
@@ -45,9 +62,10 @@ new permissions.
 
 1. Extract the bundle and open **Simagic Bridge**. Keep the `app/` folder
    beside the executable.
-2. The app checks for a wheelbase when it opens, reading the model and HID
-   descriptor without opening motor output. Click **Check wheel** to retry
-   after connecting or changing the wheelbase.
+2. The app checks the wheelbase when it opens and after you connect or
+   reconnect it. It reads the model, USB layout, and device access without
+   opening motor output.
+   You can also run it manually with **Check wheel**.
 3. Use **Copy compatibility report** and paste the result into a
    [GitHub issue](https://github.com/katachinosekai/simagic-bridge/issues/new).
    The report includes the model, USB revision, and descriptor hash, which
@@ -55,32 +73,25 @@ new permissions.
 
 ## Alpha and Alpha Mini compatibility
 
-Use this check on an original Alpha or Alpha Mini. It also applies to an
-Alpha Ultimate when the app offers the compatibility test for its profile.
-
-1. If your wheel is eligible, select **Alpha Compatibility Force Test** under
-   **Force mapping**. Set any Steam launch helpers you normally use.
+1. Leave **Force mapping** on **Full force feedback** to use the game's
+   gain setting. Choose **20% firmware gain limit (test)** to try a lower gain limit.
 2. Copy the generated option into the game's **Properties → Launch Options**
    and start an offline session. Steam hides the physical wheel from the
-   game and starts the bridge in the background. It can also reuse a trial
+   game by default and starts the bridge in the background. It can also reuse a
    bridge you started in the window if its force mapping matches the command.
 3. Check steering, buttons, force feedback, and that the force stops when
    the session ends. Report your model, USB revision, game, and what you felt.
 
-The default trial limits force commands in software and preserves the
-wheelbase's current gain. On eligible unverified profiles, **Use game-controlled
-gain** switches to normal game-controlled force limits on the next bridge
-start. Turning it off restores the bounded trial. Your choice is saved locally
-for that model, USB revision, and descriptor. The GUI and the `--alpha-local`
-Steam launch option use the same setting. The separate `--alpha-trial` option
-always uses bounded output.
-
-An output-layout mismatch leaves the compatibility report available for
-diagnosis.
+The bridge checks the wheel's output layout before enabling force feedback.
+You can copy the compatibility report if the check finds a mismatch.
+If you already use a saved Steam command with a legacy force option, copy a
+fresh command from the GUI to switch to the new default.
 
 ## Steam launch options
 
-**Bridge** controls the wheel and force mapping. **Steam Helpers** adds
+Use **Run from the GUI** to start or stop the bridge from the window.
+**Steam launch options** generates a command that starts the bridge in
+the background when Steam launches the game. **Steam Helpers** adds
 MangoHud, GameMode, or OBS Game Capture to the generated command. Under
 **Proton Options**, you can enable a Proton log, use the WineD3D OpenGL
 fallback, disable Fsync or NTSync, or disable Xalia's gamepad navigation for
@@ -141,29 +152,42 @@ Edit the values, click **Apply changes**, and review the confirmation. The
 app reads the device again after applying the changes. The base's FFB
 strength and the game's gain are separate settings.
 
+The app saves a local backup of the wheelbase's current settings before it
+writes any changes. Use **Restore from backup** to select a backup for the
+matching model, USB revision, report layout, and firmware. Review and
+confirm the changes. The restore also creates a fresh backup.
+
 On the verified Alpha Ultimate firmware, you can tune steering range and
 end stops, Max Torque, Smoothness, Feedback Frequency, and individual
 mechanical and game effects. Max Torque is stored as a percentage and
 shows its nominal equivalent in N·m. Use **Save as…** to save the displayed values on this PC.
 **Load** stages a preset for review before **Apply changes** writes it to
 the wheelbase. Power-cycle persistence of device settings has yet to be
-tested. The firmware link opens SIMAGIC's download center.
+tested. Writes are verified on Alpha Ultimate v195 with USB revision 0210.
+Other firmware versions can use the editor when the same USB layout and
+revision pass the settings checks. The app marks those versions as unverified
+and shows the notice again before applying changes. The firmware link opens
+SIMAGIC's download center.
 
 ## GTS lighting
 
-On a locally verified GTS profile, open **GTS Lighting** with SimPro and
-the bridge stopped. Read the profile to edit brightness, each of the seven
-RGB buttons' saved effects and colors, and nine RPM thresholds. Stage changes must keep the
-original order and ties, including the saved redline, to preserve the
-wheel's color layout. Button effect playback depends on the telemetry sender.
-The app verifies the enrolled profile before writing and reads back the
-complete profile afterward. Other profiles require separate verification
-with SimPro.
+On a locally enrolled GTS profile, open **GTS Lighting** with SimPro and
+the bridge stopped. The app reads the current profile when you open the tab.
+Use the brightness slider or enter a percentage. Select a button in the
+diagram or dropdown to change its color and effect. Button effect playback
+depends on the telemetry sender.
 
-Profiles with a verified pair of SimPro captures can also edit each LED's
-normal and redline colors, switch the redline effect on or off, and set its
-threshold at or above the highest normal stage. The pair records the
-colors hidden in each mode, so switching modes retains both palettes.
+Each RPM stage has a threshold slider and percentage field. Keep the
+existing stage order and ties. When the live RPM palette matches the
+enrolled SimPro captures, the editor also shows each LED's normal and
+redline color, plus the redline toggle and threshold. Set the redline at
+or above the highest normal stage. If the report layout is compatible but
+the saved palette differs, the button and brightness controls remain available.
+
+The app saves the complete current lighting report in
+`~/.config/assetto-corsa-ffb/gts-lighting-backups/` before a write and reads
+the report back afterward. If the layout cannot be verified, restore a
+known preset in SimPro, close SimPro, and select **Read lighting** again.
 
 ### GTS RPM lights
 
@@ -200,8 +224,9 @@ and open `~/.local/bin/simagic-ffb-gui`. Installation uses your account.
 
 - Linux x86-64 with system Python 3. The app needs PySide6 and Python evdev.
 - Bubblewrap at `/usr/bin/bwrap` for the game's device mask.
-- Fedora/Nobara automatic setup uses a Zenity or KDialog prompt and a desktop
-  polkit authentication agent. On other distributions, install the equivalent
-  packages through your system's software manager.
+- Guided device access uses a desktop Polkit authentication agent with a
+  Zenity, KDialog, or PySide6 confirmation prompt. Fedora and Nobara can also
+  install missing packages through DNF. On other distributions, use your
+  system's package manager for runtime dependencies.
 - Permission to read the wheel's input device and access `/dev/uinput`.
   Physical force feedback also needs access to the associated hidraw device.

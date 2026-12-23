@@ -15,8 +15,10 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from bridge_state import bridge_lock_held
 from gts_lighting_widget import GtsLightingWidget
-from local_gain import local_gain_eligible, local_gain_enabled, set_local_gain
+from setting_help import InfoButton, add_help_row
+from setup_requirements import wheel_connection
 from update_widget import UpdateWidget
 from wheelbase_widget import WheelbaseWidget
 
@@ -27,18 +29,14 @@ WHEEL_OPTIONS = (
     ("Legacy virtual (Steam shows physical wheel)", "--virtual-identity"),
 )
 FORCE_OPTIONS = (
-    ("DKMS", None),
-    ("DKMS trial (20% gain)", "--trial"),
-    ("Balanced", "--balanced"),
-    ("Alpha Compatibility Force Test", "--alpha-local"),
+    ("Full force feedback", None),
+    ("20% firmware gain limit (test)", "--trial"),
 )
 FORCE_TOOLTIPS = {
-    None: "Normal full-range force feedback with gain controlled by the game.",
-    "--trial": "DKMS-style force feedback with a temporary 20% wheelbase gain ceiling.",
-    "--balanced": "Lighter force feedback with fixed software limits on steering force and damping.",
-    "--alpha-local": "Uses reduced force by default to test compatible Alpha-series wheelbases.",
+    None: "Uses full-range force feedback with gain controlled by the game.",
+    "--trial": "Full-range force feedback with a temporary 20% wheelbase gain ceiling.",
 }
-FORCE_DEFAULT_HINT = "If you're unsure, leave DKMS selected on a verified wheel."
+FORCE_DEFAULT_HINT = "Full force feedback is the default for compatible Alpha wheelbases."
 PROTON_OPTIONS = (
     ("Logging", "PROTON_LOG=1", "Write a Proton log for this Steam game."),
     ("OpenGL fallback (WineD3D)", "PROTON_USE_WINED3D=1",
@@ -55,6 +53,8 @@ COMPATIBILITY_MODELS = ("Alpha", "Alpha Mini", "Alpha Ultimate")
 IDENTIFICATION_ERROR = ("Could not identify a single original SIMAGIC Alpha-series wheelbase. "
                         "Check normal USB mode and device read access.")
 CHECK_TIMEOUT_MS = 5000
+WHEEL_POLL_MS = 750
+WHEEL_NODE_WAIT_POLLS = 4
 STOP_GRACE_MS = 3000
 
 
@@ -91,10 +91,8 @@ def steam_command(runner, wheel, force, *, mangohud, gamemode, obs, proton_optio
 
 
 def probe_arguments(probe, wheel, force):
-    arguments = [str(probe), "--gui-session", "--live", "--grab", "--timeout", "0"]
-    if force in (None, "--trial"):
-        arguments.append("--dkms-force")
-    if force in ("--trial", "--alpha-local"):
+    arguments = [str(probe), "--gui-session", "--live", "--grab", "--timeout", "0", "--dkms-force"]
+    if force == "--trial":
         arguments.append(force)
     if wheel == "--native-identity":
         arguments.append(wheel)
@@ -131,8 +129,12 @@ class BridgeWindow(QWidget):
         self.pending_line = ""
         self.decoder = self.new_decoder()
         self.compatibility_report = None
-        self.force_selected = False
         self.load_settings_after_check = False
+        self._wheel_observation = None
+        self._checked_connection = None
+        self._wheel_node_wait = 0
+        self.wheel_monitor = QTimer(self, interval=WHEEL_POLL_MS)
+        self.wheel_monitor.timeout.connect(self.poll_wheel)
 
         self.bridge = QProcess(self)
         self.bridge.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -164,16 +166,14 @@ class BridgeWindow(QWidget):
         self.app_updates = UpdateWidget()
         tabs.addTab(self.app_updates, "Updates")
 
-        local_group = QGroupBox("Bridge")
+        local_group = QGroupBox("Run from the GUI")
         local_layout = QFormLayout(local_group)
+        local_layout.addRow(QLabel("Start and stop the bridge here while the app is open.", wordWrap=True))
         self.wheel = self.make_combo(WHEEL_OPTIONS)
         self.force = self.make_combo(FORCE_OPTIONS)
-        for index in range(self.force.count()):
-            self.force.setItemData(index, FORCE_TOOLTIPS[self.force.itemData(index)],
-                                   Qt.ItemDataRole.ToolTipRole)
-        local_layout.addRow("&Wheel identity", self.wheel)
-        local_layout.addRow("&Force mapping", self.force)
-        local_layout.labelForField(self.force).setToolTip(FORCE_DEFAULT_HINT)
+        add_help_row(local_layout, "&Wheel identity", self.wheel,
+                     "Choose how the virtual wheel appears to the game and whether Steam hides the physical wheel.")
+        self.force_help = add_help_row(local_layout, "&Force mapping", self.force, FORCE_DEFAULT_HINT)
         self.wheel_status = QLabel("Wheel compatibility unchecked")
         self.wheel_status.setAccessibleName("Wheel compatibility status")
         self.wheel_status.setWordWrap(True)
@@ -186,15 +186,6 @@ class BridgeWindow(QWidget):
         check_actions.addWidget(self.check_button)
         check_actions.addWidget(self.copy_report_button)
         local_layout.addRow(check_actions)
-
-        self.use_game_gain = QCheckBox("Use game-controlled gain")
-        self.use_game_gain.clicked.connect(self.change_local_gain)
-        local_layout.addRow(self.use_game_gain)
-        self.gain_help = QLabel(
-            "For unofficially supported Alpha wheels. After the Alpha Compatibility Force Test works, "
-            "turn this on for the full force feedback range on the next launch.")
-        self.gain_help.setWordWrap(True)
-        local_layout.addRow(self.gain_help)
 
         self.status = QLabel("Stopped")
         self.status.setAccessibleName("Bridge status")
@@ -209,6 +200,14 @@ class BridgeWindow(QWidget):
         actions.addWidget(self.stop_button)
         local_layout.addRow(actions)
         layout.addWidget(local_group)
+
+        steam_group = QGroupBox("Steam launch options")
+        steam_layout = QVBoxLayout(steam_group)
+        steam_layout.addWidget(QLabel(
+            "Copy the command into the game's Steam Launch Options to run the bridge in the background.",
+            wordWrap=True,
+        ))
+        layout.addWidget(steam_group)
 
         helpers_group = QGroupBox("Steam Helpers")
         helpers_layout = QVBoxLayout(helpers_group)
@@ -225,38 +224,42 @@ class BridgeWindow(QWidget):
         self.proton_options = {}
         for index, (label, assignment, tooltip) in enumerate(PROTON_OPTIONS):
             option = QCheckBox(label)
-            option.setToolTip(tooltip)
             option.toggled.connect(self.update_command)
             row, column = divmod(index, 2)
-            proton_layout.addWidget(option, row, column)
+            proton_layout.addWidget(option, row, column * 2)
+            proton_layout.addWidget(InfoButton(label, tooltip), row, column * 2 + 1)
             self.proton_options[assignment] = option
 
         launch_options = QHBoxLayout()
         launch_options.addWidget(helpers_group)
         launch_options.addWidget(proton_group, 1)
-        layout.addLayout(launch_options)
+        steam_layout.addLayout(launch_options)
 
         self.gts_rpm_game = self.make_combo(GTS_RPM_OPTIONS)
         rpm_label = QLabel("GTS &RPM lights")
         rpm_label.setBuddy(self.gts_rpm_game)
-        self.gts_rpm_game.setToolTip("Uses game telemetry to drive the GTS shift LEDs at the wheel's saved thresholds "
-                                    "and trigger supported button effects.")
-        rpm_label.setToolTip(self.gts_rpm_game.toolTip())
+        self.rpm_help = InfoButton(
+            "GTS RPM lights", "Uses game telemetry to drive the GTS shift LEDs at the wheel's saved thresholds "
+            "and trigger supported button effects.",
+        )
         self.gts_max_rpm = QSpinBox()
         self.gts_max_rpm.setRange(0, 30000)
         self.gts_max_rpm.setSpecialValueText("Automatic")
         self.gts_max_rpm.setSuffix(" RPM")
-        self.gts_max_rpm.setToolTip("Sets the RPM that counts as 100% for the shift LEDs "
-                                    "when the car's redline is unavailable in Assetto Corsa.")
         self.redline_label = QLabel("&Fallback redline")
         self.redline_label.setBuddy(self.gts_max_rpm)
-        self.redline_label.setToolTip(self.gts_max_rpm.toolTip())
+        self.redline_help = InfoButton(
+            "Fallback redline", "Sets the RPM that counts as 100% for the shift LEDs "
+            "when the car's redline is unavailable in Assetto Corsa.",
+        )
         rpm_options = QHBoxLayout()
         rpm_options.addWidget(rpm_label)
         rpm_options.addWidget(self.gts_rpm_game, 1)
+        rpm_options.addWidget(self.rpm_help)
         rpm_options.addWidget(self.redline_label)
         rpm_options.addWidget(self.gts_max_rpm)
-        layout.addLayout(rpm_options)
+        rpm_options.addWidget(self.redline_help)
+        steam_layout.addLayout(rpm_options)
 
         self.command = QLineEdit(readOnly=True)
         self.command.setAccessibleName("Steam launch command")
@@ -269,7 +272,7 @@ class BridgeWindow(QWidget):
         copy_row.addWidget(command_label)
         copy_row.addWidget(self.command, 1)
         copy_row.addWidget(self.copy_button)
-        layout.addLayout(copy_row)
+        steam_layout.addLayout(copy_row)
 
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=2000)
         self.log.setAccessibleName("Bridge log")
@@ -283,12 +286,14 @@ class BridgeWindow(QWidget):
         self.force.currentIndexChanged.connect(self.update_command)
         self.gts_rpm_game.currentIndexChanged.connect(self.update_command)
         self.gts_max_rpm.valueChanged.connect(self.update_command)
-        self.force.activated.connect(self.mark_force_selected)
         self.bridge.stateChanged.connect(self.update_actions)
         self.wheel_check.stateChanged.connect(self.update_actions)
         self.wheelbase_settings.busy_changed.connect(self.update_actions)
         self.gts_lighting.busy_changed.connect(self.update_actions)
         self.app_updates.busy_changed.connect(self.update_actions)
+        tabs.currentChanged.connect(
+            lambda index: self.gts_lighting.set_tab_active(tabs.widget(index) is self.gts_lighting)
+        )
         self.update_command()
 
     @staticmethod
@@ -303,14 +308,8 @@ class BridgeWindow(QWidget):
         return combo
 
     def update_command(self):
-        detail = self.force.currentData(Qt.ItemDataRole.ToolTipRole)
-        self.force.setToolTip(f"{detail}\n\n{FORCE_DEFAULT_HINT}")
-        alpha_compatibility = self.force.currentData() == "--alpha-local"
-        visible = self.wheel.findData("--virtual-identity")
-        self.wheel.model().item(visible).setEnabled(not alpha_compatibility)
-        if alpha_compatibility and self.wheel.currentIndex() == visible:
-            self.wheel.setCurrentIndex(self.wheel.findData("--hide-physical"))
-            return
+        detail = FORCE_TOOLTIPS[self.force.currentData()]
+        self.force_help.set_help(f"{detail} {FORCE_DEFAULT_HINT}")
         proton_options = [assignment for assignment, option in self.proton_options.items()
                           if option.isChecked()]
         gts_rpm = self.gts_rpm_game.currentData()
@@ -333,28 +332,52 @@ class BridgeWindow(QWidget):
         self.wheelbase_settings.set_available(controls_available and not self.gts_lighting.busy)
         self.gts_lighting.set_available(controls_available and not self.wheelbase_settings.busy)
         idle = controls_available and not self.wheelbase_settings.busy and not self.gts_lighting.busy
-        alpha_compatibility = self.force.currentData() == "--alpha-local"
-        compatibility_blocked = (alpha_compatibility and self.compatibility_report is not None
+        compatibility_blocked = (self.compatibility_report is not None
                                  and self.compatibility_report.get("trial_allowed") is not True)
-        self.start_button.setEnabled(idle and not self.closing and not compatibility_blocked)
+        connection = self._wheel_observation
+        pending = connection is not None and connection != self._checked_connection
+        access_blocked = connection is not None and bool(connection.permissions)
+        self.start_button.setEnabled(idle and not self.closing and not compatibility_blocked
+                                     and not pending and not access_blocked)
         self.check_button.setEnabled(idle and not self.closing)
         self.copy_report_button.setEnabled(self.compatibility_report is not None
+                                           and not pending
                                            and self.wheel_check.state() == QProcess.ProcessState.NotRunning)
-        self.use_game_gain.setEnabled(idle and not self.closing and self.compatibility_report is not None
-                                      and local_gain_eligible(self.compatibility_report))
 
-    def mark_force_selected(self):
-        self.force_selected = True
+    def start_wheel_monitor(self):
+        self._wheel_observation = wheel_connection()
+        self._wheel_node_wait = WHEEL_NODE_WAIT_POLLS
+        self.wheel_monitor.start()
 
-    def change_local_gain(self, enabled):
-        try:
-            set_local_gain(self.compatibility_report, enabled)
-        except (OSError, ValueError):
-            self.use_game_gain.setChecked(local_gain_enabled(self.compatibility_report))
-            self.append_log("Could not save the game-controlled gain setting.")
+    def poll_wheel(self):
+        if self.closing:
             return
-        self.mark_force_selected()
-        self.force.setCurrentIndex(self.force.findData("--alpha-local"))
+        connection = wheel_connection()
+        if connection is None:
+            return
+        if connection != self._wheel_observation:
+            self._wheel_observation = connection
+            self._wheel_node_wait = WHEEL_NODE_WAIT_POLLS
+            self.wheel_status.setText("Wheel connection changed. Waiting to refresh…")
+            self.wheel_status.setToolTip("")
+            self.update_actions()
+            return
+        if connection == self._checked_connection or not self.check_button.isEnabled():
+            return
+        if connection.waiting_for_nodes and self._wheel_node_wait:
+            self._wheel_node_wait -= 1
+            return
+        try:
+            if bridge_lock_held():
+                return
+        except OSError:
+            return
+        if connection.devices:
+            self.check_wheel()
+        else:
+            self._checked_connection = connection
+            message = "No supported SIMAGIC wheel connected."
+            self.show_compatibility_result(message, {"error": message})
 
     def copy_command(self):
         QApplication.clipboard().setText(self.command.text())
@@ -364,6 +387,7 @@ class BridgeWindow(QWidget):
         if not self.check_button.isEnabled():
             return
         self.load_settings_after_check = load_settings
+        self._checked_connection = self._wheel_observation
         self.wheel_status.setText("Checking wheel…")
         self.wheel_status.setToolTip("")
         self.copy_report_button.setText("Copy compatibility report")
@@ -373,15 +397,21 @@ class BridgeWindow(QWidget):
     def show_compatibility_result(self, label, report):
         load_settings = self.load_settings_after_check
         self.load_settings_after_check = False
+        connection = self._wheel_observation
+        if connection is not None and connection != self._checked_connection and not self.closing:
+            return
+        details = [report["error"]] if report.get("error") else []
+        if connection is not None:
+            if connection.permissions:
+                label = f"{label} Device access required."
+                details.append("Allow access to " + " and ".join(
+                    {"wheel": "the SIMAGIC wheel", "uinput": "the virtual input device"}[key]
+                    for key in connection.permissions
+                ) + ".")
+            details.extend(connection.notices)
         self.wheel_status.setText(label)
-        self.wheel_status.setToolTip(report.get("error", ""))
+        self.wheel_status.setToolTip("\n".join(details))
         self.compatibility_report = report
-        gain_eligible = local_gain_eligible(report)
-        self.use_game_gain.setChecked(gain_eligible and local_gain_enabled(report))
-        if gain_eligible and not self.force_selected and self.force.currentData() is None:
-            self.force.setCurrentIndex(self.force.findData("--alpha-local"))
-        elif report.get("verified") and not self.force_selected and self.force.currentData() == "--alpha-local":
-            self.force.setCurrentIndex(self.force.findData(None))
         self.update_actions()
         if self.closing:
             QTimer.singleShot(0, self.close)
@@ -417,7 +447,7 @@ class BridgeWindow(QWidget):
         elif report["verified"]:
             label = f"{model}. Verified compatibility."
         else:
-            label = f"{model}. Compatible output layout, untested."
+            label = f"{model}. Compatible output layout. Full force feedback available."
         self.show_compatibility_result(label, report)
 
     def copy_compatibility_report(self):
@@ -520,6 +550,7 @@ class BridgeWindow(QWidget):
             return
         if all(process.state() == QProcess.ProcessState.NotRunning
                for process in (self.bridge, self.wheel_check)):
+            self.wheel_monitor.stop()
             super().closeEvent(event)
         else:
             event.ignore()
@@ -545,6 +576,7 @@ def main(argv=None):
     app = QApplication([sys.argv[0]])
     window = BridgeWindow(arguments.probe, arguments.runner)
     window.show()
+    window.start_wheel_monitor()
     window.check_wheel(load_settings=True)
     return app.exec()
 

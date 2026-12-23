@@ -18,8 +18,8 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
 - **Alpha Ultimate** — Force feedback verified on the tested USB layout.
   Wheelbase settings were tested on firmware v195. Lighting was tested on
   a GTS Leather wheel with an enrolled profile.
-- **Alpha and Alpha Mini** — Detected by the wheel check. The app offers a
-  [compatibility trial](COMMUNITY.md#alpha-and-alpha-mini-compatibility) when the wheel's
+- **Alpha and Alpha Mini** — The bridge enables
+  [full force feedback](COMMUNITY.md#alpha-and-alpha-mini-compatibility) when the wheel's
   USB output layout matches.
 
 ## Games tested
@@ -31,10 +31,11 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
 
 ## Quick start
 
-1. Extract the download and open **Simagic Bridge**. Keep the `app/` folder
-   beside it.
-2. Follow the [setup prompts](COMMUNITY.md#set-up-requirements), connect your
-   wheel, and click **Check wheel**. Fedora and Nobara can install missing
+1. Connect your wheel, extract the download, and open **Simagic Bridge**.
+   Keep the `app/` folder beside it.
+2. Follow the [setup prompts](COMMUNITY.md#set-up-requirements) and click
+   **Check wheel**. With udev and Polkit, Bridge can set up device access
+   after you approve. Fedora and Nobara can also install missing runtime
    packages from their system repositories.
 3. Choose your options, click **Copy**, and paste the command into the
    game's **Properties → Launch Options** in Steam.

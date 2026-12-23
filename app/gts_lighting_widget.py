@@ -2,24 +2,83 @@
 
 from functools import partial
 
-from PySide6.QtCore import QObject, QRunnable, QSignalBlocker, QThreadPool, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, QSignalBlocker, QSize, QThreadPool, Qt, Signal, Slot
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-    QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QMenu, QPushButton, QScrollArea, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
 import gts_lighting
+from gts_wheel_map import GtsWheelMap, button_label
+from setting_help import InfoButton, add_help_row
 
 
-_BUTTON_LABELS = {
-    "B1": "B1 (lower right)",
-    "B2": "B2 (center right)",
-    "B3": "B3 (bottom)",
-    "B4": "B4 (upper right)",
-    "B5": "B5 (lower left)",
-    "B6": "B6 (center left)",
-    "B7": "B7 (upper left)",
+_SWATCH_COLORS = {
+    "Red": "#e53935",
+    "Orange": "#fb8c00",
+    "Yellow": "#fdd835",
+    "Green": "#43a047",
+    "Blue": "#1e88e5",
+    "Cyan": "#00acc1",
+    "Purple": "#8e4bcc",
+    "White": "#ffffff",
+    "Off": "#202124",
 }
+
+
+def _swatch_icon(name):
+    image = QPixmap(22, 14)
+    image.fill(Qt.GlobalColor.transparent)
+    with QPainter(image) as painter:
+        painter.setPen(QColor("#777777"))
+        painter.setBrush(QColor(_SWATCH_COLORS[name]))
+        painter.drawRoundedRect(0, 0, 21, 13, 3, 3)
+        if name == "Off":
+            painter.setPen(QColor("#eeeeee"))
+            painter.drawLine(7, 10, 14, 3)
+    return QIcon(image)
+
+
+def _percentage_slider(field, orientation, name):
+    slider = QSlider(orientation, minimum=field.minimum(), maximum=field.maximum(), pageStep=5)
+    slider.setAccessibleName(name)
+    slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    slider.valueChanged.connect(field.setValue)
+    field.valueChanged.connect(slider.setValue)
+    return slider
+
+
+class _ColorSwatch(QToolButton):
+    color_changed = Signal(int)
+
+    def __init__(self, name):
+        super().__init__(popupMode=QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._label = name
+        self.setIconSize(QSize(22, 14))
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        menu = QMenu(self)
+        self._actions = []
+        for index, color in enumerate(gts_lighting.COLOR_CHOICES, start=1):
+            action = menu.addAction(_swatch_icon(color), color)
+            action.setCheckable(True)
+            action.triggered.connect(partial(self._choose, index))
+            self._actions.append(action)
+        self.setMenu(menu)
+        self.set_color(0)
+
+    def set_color(self, value):
+        for index, action in enumerate(self._actions, start=1):
+            action.setChecked(index == value)
+        color = self._actions[value - 1] if value else None
+        self.setIcon(color.icon() if color else QIcon())
+        description = f"{self._label}, {color.text()}" if color else self._label
+        self.setAccessibleName(description)
+        self.setToolTip(description)
+
+    def _choose(self, value):
+        self.set_color(value)
+        self.color_changed.emit(value)
 
 
 class _LightingResult(QObject):
@@ -50,99 +109,127 @@ class GtsLightingWidget(QWidget):
         self._job = None
         self._applying = False
         self._available = True
+        self._read_on_entry = False
         self._palette_draft = {}
         self._button_saved = {}
         self._button_draft = {}
 
         layout = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        settings = QVBoxLayout(body)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
         button_group = QGroupBox("Wheel lighting")
-        form = QFormLayout(button_group)
-        self.brightness = QSpinBox(suffix="%", minimum=0, maximum=100)
-        self.brightness.setToolTip("Sets the overall brightness stored in the GTS lighting profile.")
+        wheel_layout = QHBoxLayout(button_group)
+        self.wheel_map = GtsWheelMap()
+        self.wheel_map.button_selected.connect(self._select_button)
+        wheel_layout.addWidget(self.wheel_map)
+        fields = QWidget()
+        form = QFormLayout(fields)
+        wheel_layout.addWidget(fields, 1)
+        self.brightness = QSpinBox(suffix="%", minimum=0, maximum=100,
+                                   buttonSymbols=QSpinBox.ButtonSymbols.NoButtons)
         self.brightness.valueChanged.connect(self._update_controls)
-        form.addRow("&Brightness", self.brightness)
-        form.labelForField(self.brightness).setToolTip(self.brightness.toolTip())
+        self.brightness.setAccessibleName("Brightness percentage")
+        self.brightness_slider = _percentage_slider(self.brightness, Qt.Orientation.Horizontal, "Brightness slider")
+        brightness_row = QWidget()
+        brightness_layout = QHBoxLayout(brightness_row)
+        brightness_layout.setContentsMargins(0, 0, 0, 0)
+        brightness_layout.addWidget(self.brightness_slider, 1)
+        brightness_layout.addWidget(self.brightness)
+        brightness_row.setFocusProxy(self.brightness)
+        add_help_row(form, "&Brightness", brightness_row,
+                     "Sets the overall brightness stored in the GTS lighting profile.")
         self.button = QComboBox()
-        self.button.addItem(_BUTTON_LABELS["B4"], "B4")
+        self.button.addItem(button_label("B4"), "B4")
         self.button.currentIndexChanged.connect(self._load_button)
         form.addRow("&Button", self.button)
         self.effect = QComboBox()
         self.effect.addItems(gts_lighting.EFFECT_CHOICES)
         self.effect.currentIndexChanged.connect(self._stage_button)
-        form.addRow("&Effect assignment", self.effect)
         self.current_color = QLabel("—", textFormat=Qt.TextFormat.PlainText)
-        form.addRow("Saved color", self.current_color)
         self.color = QComboBox()
         self.color.addItems(gts_lighting.COLOR_CHOICES)
         self.color.currentIndexChanged.connect(self._stage_button)
-        form.addRow("New &color", self.color)
-        self._button_form = form
-        layout.addWidget(button_group)
+        self.effect_help = add_help_row(form, "&Effect assignment", self.effect, "")
+        self.saved_color_help = add_help_row(form, "Saved color", self.current_color, "")
+        self.color_help = add_help_row(form, "New &color", self.color, "")
+        settings.addWidget(button_group)
 
-        stage_group = QGroupBox("RPM stage thresholds")
+        stage_group = QGroupBox("RPM stages")
         stages = QGridLayout(stage_group)
         self.rpm_thresholds = []
+        self.rpm_sliders = []
+        self.rpm_color_fields = {"rpm_colors": [], "rpm_redline_colors": []}
         for index in range(gts_lighting.RPM_STAGE_COUNT):
-            stage = QSpinBox(suffix="%", minimum=0, maximum=100)
-            stage.setToolTip(
-                "Changes when the stage lights. Keep the existing order and ties between RPM stages."
-            )
-            label = QLabel(f"Stage {index + 1}")
+            name = f"LED {index + 1}"
+            label = QLabel(name)
+            stage = QSpinBox(suffix="%", minimum=0, maximum=100,
+                             buttonSymbols=QSpinBox.ButtonSymbols.NoButtons)
+            stage.setAccessibleName(f"{name} threshold percentage")
             label.setBuddy(stage)
-            label.setToolTip(stage.toolTip())
-            row, column = divmod(index, 3)
-            stages.addWidget(label, row, column * 2)
-            stages.addWidget(stage, row, column * 2 + 1)
+            slider = _percentage_slider(stage, Qt.Orientation.Vertical, f"{name} threshold slider")
+            slider.setFixedHeight(96)
+            color = _ColorSwatch(f"{name} normal color")
+            color.color_changed.connect(partial(self._stage_led_color, "rpm_colors", index))
+            stages.setColumnStretch(index, 1)
+            stages.addWidget(label, 0, index, Qt.AlignmentFlag.AlignHCenter)
+            stages.addWidget(color, 1, index, Qt.AlignmentFlag.AlignHCenter)
+            stages.addWidget(slider, 2, index, Qt.AlignmentFlag.AlignHCenter)
+            stages.addWidget(stage, 3, index, Qt.AlignmentFlag.AlignHCenter)
             stage.valueChanged.connect(self._update_controls)
+            self.rpm_color_fields["rpm_colors"].append(color)
+            self.rpm_sliders.append(slider)
             self.rpm_thresholds.append(stage)
+        saved_redline_row = QWidget()
+        saved_redline_layout = QHBoxLayout(saved_redline_row)
+        saved_redline_layout.setContentsMargins(0, 0, 0, 0)
         self.saved_redline = QLabel("Saved redline —", textFormat=Qt.TextFormat.PlainText)
-        self.saved_redline.setToolTip("RPM threshold edits preserve the saved redline.")
-        stages.addWidget(self.saved_redline, 3, 0, 1, 6)
-        self.rpm_constraint = QLabel(textFormat=Qt.TextFormat.PlainText, wordWrap=True)
-        stages.addWidget(self.rpm_constraint, 4, 0, 1, 6)
-        layout.addWidget(stage_group)
+        saved_redline_layout.addWidget(self.saved_redline)
+        saved_redline_layout.addWidget(InfoButton("Saved redline", "RPM threshold edits preserve the saved redline."))
+        saved_redline_layout.addStretch()
+        self.saved_redline_row = saved_redline_row
+        stages.addWidget(saved_redline_row, 4, 0, 1, gts_lighting.RPM_STAGE_COUNT)
+        settings.addWidget(stage_group)
 
-        self.palette_group = QGroupBox("RPM light colors")
-        palette = QFormLayout(self.palette_group)
-        self.rpm_led = QComboBox()
-        self.rpm_led.addItems([str(index + 1) for index in range(gts_lighting.RPM_STAGE_COUNT)])
-        self.rpm_led.currentIndexChanged.connect(self._load_led_colors)
-        palette.addRow("&LED", self.rpm_led)
-
-        colors = QHBoxLayout()
-        self.rpm_color_fields = {}
-        for name, label, tooltip in (
-            ("rpm_colors", "Normal", "Color used when this LED reaches its RPM stage."),
-            ("rpm_redline_colors", "At redline", "Color used for this LED while the redline effect is active."),
-        ):
-            color = QComboBox()
-            color.addItems(gts_lighting.COLOR_CHOICES)
-            color.setToolTip(tooltip)
-            title = QLabel(label)
-            title.setBuddy(color)
-            title.setToolTip(tooltip)
-            colors.addWidget(title)
-            colors.addWidget(color, 1)
-            self.rpm_color_fields[name] = color
-            color.currentIndexChanged.connect(partial(self._stage_led_color, name))
-        palette.addRow(colors)
+        self.redline_group = QGroupBox("Redline")
+        redline = QGridLayout(self.redline_group)
+        for index in range(gts_lighting.RPM_STAGE_COUNT):
+            name = f"LED {index + 1}"
+            label = QLabel(name)
+            color = _ColorSwatch(f"{name} redline color")
+            label.setBuddy(color)
+            color.color_changed.connect(partial(self._stage_led_color, "rpm_redline_colors", index))
+            redline.setColumnStretch(index, 1)
+            redline.addWidget(label, 0, index, Qt.AlignmentFlag.AlignHCenter)
+            redline.addWidget(color, 1, index, Qt.AlignmentFlag.AlignHCenter)
+            self.rpm_color_fields["rpm_redline_colors"].append(color)
 
         redline_options = QHBoxLayout()
         self.redline_enabled = QCheckBox("&Redline effect")
-        self.redline_enabled.setToolTip("Uses the redline colors when engine RPM reaches the redline threshold.")
         self.redline_enabled.toggled.connect(self._update_controls)
         redline_options.addWidget(self.redline_enabled)
+        redline_options.addWidget(InfoButton("Redline effect", "Uses the redline colors at the redline threshold."))
+        redline_options.addStretch()
         threshold_label = QLabel("&Threshold")
-        self.redline_threshold = QSpinBox(suffix="%", minimum=0, maximum=100)
-        self.redline_threshold.setToolTip("Sets the redline threshold at or above the highest ordinary RPM stage.")
+        self.redline_threshold = QSpinBox(suffix="%", minimum=0, maximum=100,
+                                          buttonSymbols=QSpinBox.ButtonSymbols.NoButtons)
+        self.redline_threshold.setAccessibleName("Redline threshold percentage")
         self.redline_threshold.valueChanged.connect(self._update_controls)
         threshold_label.setBuddy(self.redline_threshold)
-        threshold_label.setToolTip(self.redline_threshold.toolTip())
         redline_options.addWidget(threshold_label)
         redline_options.addWidget(self.redline_threshold)
-        palette.addRow(redline_options)
-        self.palette_group.hide()
-        layout.addWidget(self.palette_group)
+        redline_options.addWidget(InfoButton("Redline threshold",
+                                             "Sets the threshold at or above the highest ordinary RPM stage."))
+        redline.addLayout(redline_options, 2, 0, 1, gts_lighting.RPM_STAGE_COUNT)
+        self.redline_group.hide()
+        settings.addWidget(self.redline_group)
+        self.rpm_constraint = QLabel(textFormat=Qt.TextFormat.PlainText, wordWrap=True)
+        settings.addWidget(self.rpm_constraint)
+        settings.addStretch()
+        self._load_led_colors()
 
         self.refresh_button = QPushButton("&Read lighting")
         self.refresh_button.clicked.connect(self.refresh)
@@ -158,11 +245,10 @@ class GtsLightingWidget(QWidget):
             "Lighting controls are paused while the bridge or another wheel operation is running.", wordWrap=True,
         )
         layout.addWidget(self.unavailable_note)
-        self.status = QLabel("Read the wheel lighting profile to enable editing.",
+        self.status = QLabel("Waiting to read the wheel lighting profile.",
                              textFormat=Qt.TextFormat.PlainText, wordWrap=True)
         self.status.setAccessibleName("GTS lighting status")
         layout.addWidget(self.status)
-        layout.addStretch()
         self._load_button()
         self._update_controls()
 
@@ -173,6 +259,21 @@ class GtsLightingWidget(QWidget):
     def set_available(self, available):
         self._available = available
         self._update_controls()
+        self._read_when_available()
+
+    def set_tab_active(self, active):
+        self._read_on_entry = active and not self.busy
+        self._read_when_available()
+
+    def _read_when_available(self):
+        if self._read_on_entry and self.refresh_button.isEnabled():
+            self._read_on_entry = False
+            if not self._changes():
+                self._start(gts_lighting.read_lighting, applying=False)
+
+    @property
+    def _rpm_mismatch(self):
+        return self._snapshot is not None and self._snapshot.rpm_enrollment_mismatch
 
     @Slot()
     def _load_button(self):
@@ -183,13 +284,20 @@ class GtsLightingWidget(QWidget):
         with QSignalBlocker(self.color), QSignalBlocker(self.effect):
             self.color.setCurrentIndex(self.color.findText(draft.color) if draft else -1)
             self.effect.setCurrentIndex(self.effect.findText(draft.effect) if draft else -1)
-        for field, tooltip in (
-            (self.effect, f"Stores the {button} lighting effect assignment in the wheel profile."),
-            (self.current_color, f"Shows the verified color read from {button}."),
-            (self.color, f"Sets the color stored for the {button} lighting effect."),
-        ):
-            field.setToolTip(tooltip)
-            self._button_form.labelForField(field).setToolTip(tooltip)
+        name = button_label(button)
+        self.effect_help.set_help(f"Stores the lighting effect assigned to {name}.")
+        self.saved_color_help.set_help(f"Shows the verified color read from {name}.")
+        self.color_help.set_help(f"Sets the color for the lighting effect on {name}.")
+        self._update_wheel_map()
+
+    @Slot(str)
+    def _select_button(self, button):
+        self.button.setCurrentIndex(self.button.findData(button))
+        self._update_wheel_map()
+
+    def _update_wheel_map(self):
+        selectable = self._button_saved if self._available and not self.busy else ()
+        self.wheel_map.show_selection(self.button.currentData(), selectable)
 
     @Slot()
     def _stage_button(self):
@@ -199,20 +307,16 @@ class GtsLightingWidget(QWidget):
             self._button_draft[button] = gts_lighting.ButtonLighting(color, effect)
             self._update_controls()
 
-    @Slot()
     def _load_led_colors(self):
-        index = self.rpm_led.currentIndex()
-        if index < 0:
-            return
-        for name, field in self.rpm_color_fields.items():
+        for name, fields in self.rpm_color_fields.items():
             values = self._palette_draft.get(name)
-            with QSignalBlocker(field):
-                field.setCurrentIndex(values[index] - 1 if values else -1)
+            for index, field in enumerate(fields):
+                field.set_color(values[index] if values else 0)
+                field.setVisible(bool(values))
 
-    def _stage_led_color(self, name, value):
-        index = self.rpm_led.currentIndex()
-        if name in self._palette_draft and index >= 0 and value >= 0:
-            self._palette_draft[name][index] = value + 1
+    def _stage_led_color(self, name, index, value):
+        if name in self._palette_draft:
+            self._palette_draft[name][index] = value
             self._update_controls()
 
     def _changes(self):
@@ -235,9 +339,10 @@ class GtsLightingWidget(QWidget):
             brightness = self.brightness.value()
             if brightness != snapshot.brightness:
                 changes["brightness"] = brightness
-            thresholds = tuple(stage.value() for stage in self.rpm_thresholds)
-            if thresholds != snapshot.rpm_thresholds:
-                changes["rpm_thresholds"] = thresholds
+            if not self._rpm_mismatch:
+                thresholds = tuple(stage.value() for stage in self.rpm_thresholds)
+                if thresholds != snapshot.rpm_thresholds:
+                    changes["rpm_thresholds"] = thresholds
         for name, draft in self._palette_draft.items():
             selected = tuple(draft)
             if selected != getattr(snapshot, name):
@@ -257,12 +362,18 @@ class GtsLightingWidget(QWidget):
         self.unavailable_note.setVisible(not self._available and not self.busy)
         self.refresh_button.setEnabled(available)
         self.button.setEnabled(extended and len(self._button_saved) > 1)
+        self._update_wheel_map()
         self.color.setEnabled(writable)
         self.effect.setEnabled(extended)
         self.brightness.setEnabled(extended)
-        self.palette_group.setEnabled(extended and bool(self._palette_draft))
-        for stage in self.rpm_thresholds:
-            stage.setEnabled(extended)
+        self.brightness_slider.setEnabled(extended)
+        palette_editable = extended and bool(self._palette_draft)
+        self.redline_group.setEnabled(palette_editable)
+        for field in self.rpm_color_fields["rpm_colors"]:
+            field.setEnabled(palette_editable)
+        stage_editable = extended and not self._rpm_mismatch
+        for field in (*self.rpm_thresholds, *self.rpm_sliders):
+            field.setEnabled(stage_editable)
         changes = self._changes() if writable else {}
         threshold_error = ""
         if "rpm_thresholds" in changes or "rpm_redline_threshold" in changes:
@@ -299,15 +410,15 @@ class GtsLightingWidget(QWidget):
         changes = self._changes()
         summary = []
         if "effect" in changes:
-            summary.append(f"B4 effect from {snapshot.effect} to {changes['effect']}")
+            summary.append(f"{button_label('B4')} effect from {snapshot.effect} to {changes['effect']}")
         if "color" in changes:
-            summary.append(f"B4 color from {snapshot.color} to {changes['color']}")
+            summary.append(f"{button_label('B4')} color from {snapshot.color} to {changes['color']}")
         for button, setting in changes.get("buttons", {}).items():
             previous = self._button_saved[button]
             if previous.color != setting.color:
-                summary.append(f"{button} color from {previous.color} to {setting.color}")
+                summary.append(f"{button_label(button)} color from {previous.color} to {setting.color}")
             if previous.effect != setting.effect:
-                summary.append(f"{button} effect from {previous.effect} to {setting.effect}")
+                summary.append(f"{button_label(button)} effect from {previous.effect} to {setting.effect}")
         if "brightness" in changes:
             summary.append(f"Brightness from {snapshot.brightness}% to {changes['brightness']}%")
         if "rpm_thresholds" in changes:
@@ -358,11 +469,12 @@ class GtsLightingWidget(QWidget):
         with QSignalBlocker(self.button):
             self.button.clear()
             for button in self._button_saved or ("B4",):
-                self.button.addItem(_BUTTON_LABELS[button], button)
+                self.button.addItem(button_label(button), button)
             self.button.setCurrentIndex(self.button.findData(selected if selected in self._button_saved else "B4"))
         self._load_button()
         self._palette_draft = {}
-        if snapshot and snapshot.rpm_colors is not None and snapshot.rpm_redline_colors is not None:
+        if (snapshot and not self._rpm_mismatch
+                and snapshot.rpm_colors is not None and snapshot.rpm_redline_colors is not None):
             self._palette_draft = {
                 "rpm_colors": list(snapshot.rpm_colors), "rpm_redline_colors": list(snapshot.rpm_redline_colors),
             }
@@ -370,25 +482,38 @@ class GtsLightingWidget(QWidget):
             self.redline_enabled.setChecked(bool(snapshot and snapshot.rpm_redline_enabled))
             self.redline_threshold.setValue(snapshot.rpm_redline if self._palette_draft else 0)
         self._load_led_colors()
-        self.palette_group.setVisible(bool(self._palette_draft))
+        self.redline_group.setVisible(bool(self._palette_draft))
         self.brightness.setValue(snapshot.brightness if snapshot and snapshot.brightness is not None else 0)
         for index, stage in enumerate(self.rpm_thresholds):
             stage.setValue(snapshot.rpm_thresholds[index] if snapshot else 0)
         redline = f"{snapshot.rpm_redline}%" if snapshot and snapshot.rpm_redline <= 100 else "—"
         self.saved_redline.setText(f"Saved redline {redline}")
-        self.saved_redline.setVisible(not self._palette_draft)
+        self.saved_redline_row.setVisible(not self._palette_draft)
         self.refresh_button.setText("&Refresh" if snapshot else "&Read lighting")
         if error and self._applying:
             self.status.setText(
                 f"Could not verify the applied lighting settings. {error}\n"
                 "Read the wheel lighting profile to continue."
             )
+        elif error == "The GTS lighting profile does not match the local enrollment":
+            self.status.setText(
+                "The wheel’s lighting profile could not be verified against the saved enrollment. "
+                "Editing is disabled."
+            )
         elif error:
             self.status.setText(f"Could not read the wheel lighting profile. {error}")
         elif not snapshot.supports_extended_editing:
-            self.status.setText("The wheel profile supports B4 color editing. Its brightness or RPM values are unsupported.")
+            self.status.setText("The wheel profile supports color editing for Upper right (B4) only.")
+        elif self._rpm_mismatch:
+            self.status.setText(
+                ("Lighting settings applied and verified on the wheel. " if self._applying else "")
+                + "The wheel’s RPM settings differ from the saved palette. "
+                "You can still edit button lighting and brightness."
+            )
         elif self._applying:
             self.status.setText("Lighting settings applied and verified on the wheel.")
+        elif snapshot.compatible_preset:
+            self.status.setText("GTS layout verified. Editing the current wheel preset.")
         else:
             self.status.setText("Lighting settings read from the wheel.")
         self._job = None

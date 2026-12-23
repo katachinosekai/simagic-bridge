@@ -43,7 +43,7 @@ class WheelProfile:
         if self.verified and self.trial_allowed:
             eligibility = "verified"
         elif self.trial_allowed:
-            eligibility = "test-only"
+            eligibility = "compatible"
         else:
             eligibility = "unsupported"
         return {

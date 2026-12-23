@@ -10,9 +10,10 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QProcess, Qt
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QTabWidget
 
 from simagic_ffb_gui import BridgeWindow, IDENTIFICATION_ERROR, main, steam_command
+from setup_requirements import WheelConnection
 
 
 PROTON_ASSIGNMENTS = (
@@ -123,10 +124,12 @@ class BridgeWindowTest(unittest.TestCase):
         redline = self.window.gts_max_rpm
         self.assertFalse(redline.isEnabled())
         rpm_label = next(label for label in self.window.findChildren(QLabel) if label.buddy() == game)
-        self.assertIn("telemetry", game.toolTip())
-        self.assertEqual(rpm_label.toolTip(), game.toolTip())
-        self.assertIn("redline is unavailable", redline.toolTip())
-        self.assertEqual(self.window.redline_label.toolTip(), redline.toolTip())
+        self.assertIn("telemetry", self.window.rpm_help.accessibleDescription())
+        self.assertIn("redline is unavailable", self.window.redline_help.accessibleDescription())
+        self.assertFalse(game.toolTip())
+        self.assertFalse(rpm_label.toolTip())
+        self.assertFalse(redline.toolTip())
+        self.assertFalse(self.window.redline_label.toolTip())
         self.window.gamemode.click()
         self.window.proton_options["PROTON_LOG=1"].click()
         prefix = ["PROTON_LOG=1", str(self.runner)]
@@ -143,6 +146,16 @@ class BridgeWindowTest(unittest.TestCase):
         game.setCurrentIndex(0)
         self.assertFalse(redline.isEnabled())
         self.assertEqual(shlex.split(self.window.command.text()), prefix + command)
+
+    def test_gts_lighting_tab_starts_reading_on_selection(self):
+        lighting = self.window.gts_lighting
+        tabs = self.window.findChild(QTabWidget)
+        with patch("gts_lighting.read_lighting", side_effect=ValueError("test wheel unavailable")) as read:
+            read.assert_not_called()
+            tabs.setCurrentWidget(lighting)
+            self.wait_for(lambda: not lighting.busy)
+        read.assert_called_once_with()
+        self.assertIn("test wheel unavailable", lighting.status.text())
 
     def test_start_stop_and_close_use_the_local_pipe(self):
         for option in self.window.proton_options.values():
@@ -162,7 +175,7 @@ class BridgeWindowTest(unittest.TestCase):
         self.window.start_button.click()
         self.wait_for(lambda: self.window.status.text() == "Ready")
         log = self.window.log.toPlainText().splitlines()
-        self.assertEqual(log[-2], "--gui-session --live --grab --timeout 0")
+        self.assertEqual(log[-2], "--gui-session --live --grab --timeout 0 --dkms-force")
         self.window.close()
         self.wait_for(lambda: not self.window.isVisible())
         self.assertEqual(self.window.status.text(), "Stopped")
@@ -182,7 +195,7 @@ class BridgeWindowTest(unittest.TestCase):
         self.window.check_button.click()
         self.assertFalse(self.window.start_button.isEnabled())
         self.wait_for(lambda: self.window.copy_report_button.isEnabled())
-        self.assertEqual(self.window.wheel_status.text(), "Alpha Mini. Compatible output layout, untested.")
+        self.assertEqual(self.window.wheel_status.text(), "Alpha Mini. Compatible output layout. Full force feedback available.")
         self.window.copy_report_button.click()
         self.assertEqual(json.loads(self.app.clipboard().text()), self.report)
         self.assertEqual(self.window.bridge.state(), QProcess.ProcessState.NotRunning)
@@ -224,102 +237,38 @@ class BridgeWindowTest(unittest.TestCase):
             apply.assert_not_called()
         self.assertEqual(self.window.bridge.state(), QProcess.ProcessState.NotRunning)
 
-    def test_alpha_compatibility_applies_to_local_and_steam_launches(self):
-        self.assertFalse(self.window.use_game_gain.isEnabled())
+    def test_compatible_alpha_defaults_to_full_force_in_gui_and_steam(self):
         self.check_wheel()
-        self.assertTrue(self.window.use_game_gain.isEnabled())
-        self.assertFalse(self.window.use_game_gain.isChecked())
+        self.assertIsNone(self.window.force.currentData())
+        self.assertEqual(self.window.force.count(), 2)
         self.assertEqual(shlex.split(self.window.command.text()),
-                         [str(self.runner), "--alpha-local", "--", "%command%"])
-        self.assertEqual(self.window.bridge.state(), QProcess.ProcessState.NotRunning)
-
-        self.window.use_game_gain.click()
-        self.assertTrue(self.window.use_game_gain.isChecked())
-        self.assertEqual(shlex.split(self.window.command.text()),
-                         [str(self.runner), "--alpha-local", "--", "%command%"])
+                         [str(self.runner), "--", "%command%"])
         self.window.start_button.click()
         self.wait_for(lambda: self.window.status.text() == "Ready")
-        self.assertFalse(self.window.use_game_gain.isEnabled())
-        self.assertIn("--gui-session --live --grab --timeout 0 --alpha-local --native-identity",
+        self.assertIn("--gui-session --live --grab --timeout 0 --dkms-force --native-identity",
                       self.window.log.toPlainText())
-        self.assertNotIn("--dkms-force", self.window.log.toPlainText())
         self.window.stop_button.click()
         self.wait_for(lambda: self.window.status.text() == "Stopped")
-        self.assertTrue(self.window.use_game_gain.isEnabled())
-        self.window.use_game_gain.click()
-        self.check_wheel()
-        self.assertFalse(self.window.use_game_gain.isChecked())
 
-    def test_saved_gain_survives_reopening_and_tracks_the_wheel_fingerprint(self):
+    def test_wheel_check_preserves_the_optional_gain_limit(self):
+        self.window.force.setCurrentIndex(self.window.force.findData("--trial"))
         self.check_wheel()
-        self.window.use_game_gain.click()
-        self.close_window()
-        self.window = BridgeWindow(self.probe, self.runner)
-        self.window.show()
-        self.assertFalse(self.window.use_game_gain.isChecked())
-        self.check_wheel()
-        self.assertTrue(self.window.use_game_gain.isChecked())
-        self.assertEqual(self.window.force.currentData(), "--alpha-local")
+        self.assertEqual(self.window.force.currentData(), "--trial")
+        self.assertEqual(shlex.split(self.window.command.text()),
+                         [str(self.runner), "--trial", "--", "%command%"])
 
-        self.write_probe(dict(self.report, descriptor_sha256="b" * 64))
-        self.check_wheel()
-        self.assertFalse(self.window.use_game_gain.isChecked())
-        self.write_probe(self.report)
-        self.check_wheel()
-        self.assertTrue(self.window.use_game_gain.isChecked())
-
-    def test_wheel_check_preserves_explicit_mapping_until_gain_toggle_is_clicked(self):
-        self.window.force.activated.emit(0)
-        self.check_wheel()
-        self.assertIsNone(self.window.force.currentData())
-        self.window.use_game_gain.click()
-        self.assertEqual(self.window.force.currentData(), "--alpha-local")
-
-    def test_gain_save_failure_restores_checkbox_and_keeps_mapping(self):
-        self.window.force.setCurrentIndex(self.window.force.findData("--balanced"))
-        self.check_wheel()
-        with patch("simagic_ffb_gui.set_local_gain", side_effect=OSError):
-            self.window.use_game_gain.click()
-        self.assertFalse(self.window.use_game_gain.isChecked())
-        self.assertEqual(self.window.force.currentData(), "--balanced")
-        self.assertIn("Could not save the game-controlled gain setting.", self.window.log.toPlainText())
-
-    def test_force_mapping_tooltips_explain_each_choice_and_the_default(self):
-        for mapping, description in (
-            (None, "full-range"),
-            ("--trial", "20%"),
-            ("--balanced", "software limits"),
-            ("--alpha-local", "reduced force by default"),
-        ):
+    def test_force_mapping_information_tracks_the_selection(self):
+        for mapping, description in ((None, "full-range"), ("--trial", "20%")):
             with self.subTest(mapping=mapping):
-                index = self.window.force.findData(mapping)
-                tooltip = self.window.force.itemData(index, Qt.ItemDataRole.ToolTipRole)
-                self.assertIn(description, tooltip)
-                self.window.force.setCurrentIndex(index)
-                self.assertIn(tooltip, self.window.force.toolTip())
-                self.assertIn("leave DKMS selected", self.window.force.toolTip())
-        self.assertEqual(self.window.force.currentText(), "Alpha Compatibility Force Test")
-
-    def test_verified_wheel_check_preserves_default_mapping(self):
-        self.write_probe(dict(self.report, model="Alpha Ultimate", verified=True))
-        self.check_wheel()
-        self.assertIsNone(self.window.force.currentData())
-
-    def test_switching_to_verified_wheel_restores_the_automatic_default(self):
-        self.check_wheel()
-        self.assertEqual(self.window.force.currentData(), "--alpha-local")
-        self.write_probe(dict(self.report, model="Alpha Ultimate", verified=True))
-        self.check_wheel()
-        self.assertIsNone(self.window.force.currentData())
-        self.assertFalse(self.window.use_game_gain.isChecked())
-
-    def test_alpha_compatibility_keeps_physical_wheel_hidden_for_steam(self):
-        visible = self.window.wheel.findData("--virtual-identity")
-        self.window.wheel.setCurrentIndex(visible)
-        self.window.force.setCurrentIndex(self.window.force.findData("--alpha-local"))
-        self.assertEqual(self.window.wheel.currentData(), "--hide-physical")
-        self.assertFalse(self.window.wheel.model().item(visible).isEnabled())
-        self.assertIn("--hide-physical --alpha-local -- %command%", self.window.command.text())
+                self.window.force.setCurrentIndex(self.window.force.findData(mapping))
+                info = self.window.force_help
+                self.assertFalse(self.window.force.toolTip())
+                self.assertIn(description, info.toolTip())
+                self.assertIn("default", info.accessibleDescription())
+                with patch("setting_help.QToolTip.showText") as show:
+                    info.click()
+                self.assertIn(description, show.call_args.args[1])
+        self.assertEqual(self.window.force.findData("--balanced"), -1)
 
     def test_wheel_check_blocks_compatibility_on_output_layout_mismatch(self):
         self.write_probe(dict(self.report, output_matches=False, trial_allowed=False), exit_code=1)
@@ -327,9 +276,6 @@ class BridgeWindowTest(unittest.TestCase):
         self.wait_for(lambda: self.window.copy_report_button.isEnabled())
         self.assertEqual(self.window.wheel_status.text(),
                          "Alpha Mini. Output layout mismatch. Alpha compatibility unavailable.")
-        self.assertFalse(self.window.use_game_gain.isEnabled())
-        self.assertTrue(self.window.start_button.isEnabled())
-        self.window.force.setCurrentIndex(self.window.force.findData("--alpha-local"))
         self.assertFalse(self.window.start_button.isEnabled())
         self.assertEqual(self.window.bridge.state(), QProcess.ProcessState.NotRunning)
 
@@ -344,14 +290,14 @@ class BridgeWindowTest(unittest.TestCase):
         self.window.check_button.click()
         self.wait_for(lambda: self.window.copy_report_button.isEnabled())
         self.assertEqual(self.window.wheel_status.text(), "Wheel check failed")
-        self.assertFalse(self.window.use_game_gain.isEnabled())
+        self.assertFalse(self.window.start_button.isEnabled())
         self.window.copy_report_button.click()
         self.assertEqual(json.loads(self.app.clipboard().text()), {"error": "Wheel check failed"})
 
         self.write_probe(self.report)
         self.window.check_button.click()
         self.wait_for(lambda: self.window.copy_report_button.isEnabled())
-        self.assertEqual(self.window.wheel_status.text(), "Alpha Mini. Compatible output layout, untested.")
+        self.assertEqual(self.window.wheel_status.text(), "Alpha Mini. Compatible output layout. Full force feedback available.")
 
     def test_wheel_identification_error_is_shareable(self):
         self.write_probe({"error": IDENTIFICATION_ERROR}, exit_code=1)
@@ -360,6 +306,98 @@ class BridgeWindowTest(unittest.TestCase):
         self.assertEqual(self.window.wheel_status.text(), "Wheel could not be identified")
         self.window.copy_report_button.click()
         self.assertEqual(json.loads(self.app.clipboard().text()), {"error": IDENTIFICATION_ERROR})
+
+    def test_automatic_refresh_coalesces_reconnect_and_preserves_wheelbase_edits(self):
+        wheel = Path("/sys/devices/usb/wheel")
+        initial = WheelConnection(((wheel, ("Alpha Mini", 10)),))
+        reconnected = WheelConnection(((wheel, ("Alpha Mini", 11)),))
+        settings = self.window.wheelbase_settings
+        snapshot = SimpleNamespace(model="Alpha Mini", firmware="v195", values={"max_angle": 900})
+        settings._show_snapshot(snapshot)
+        settings.inputs["max_angle"].setValue(920)
+        with (
+            patch("simagic_ffb_gui.wheel_connection", return_value=initial) as observe,
+            patch("simagic_ffb_gui.bridge_lock_held", return_value=False),
+            patch.object(settings, "refresh") as refresh_settings,
+        ):
+            self.window.start_wheel_monitor()
+            self.window.wheel_monitor.stop()
+            self.check_wheel()
+            with patch.object(self.window, "check_wheel", wraps=self.window.check_wheel) as check:
+                self.window.poll_wheel()
+                self.window.poll_wheel()
+                check.assert_not_called()
+
+                observe.return_value = WheelConnection(())
+                self.window.poll_wheel()
+                observe.return_value = reconnected
+                self.window.poll_wheel()
+                check.assert_not_called()
+
+                self.window.poll_wheel()
+                self.wait_for(lambda: self.window.copy_report_button.isEnabled())
+                self.window.poll_wheel()
+                check.assert_called_once_with()
+        refresh_settings.assert_not_called()
+        self.assertIs(settings._snapshot, snapshot)
+        self.assertEqual(settings.inputs["max_angle"].value(), 920)
+
+    def test_automatic_refresh_defers_until_external_bridge_releases_wheel(self):
+        connected = WheelConnection(((Path("/sys/devices/usb/wheel"), ("Alpha Mini", 10)),))
+        with (
+            patch("simagic_ffb_gui.wheel_connection", return_value=WheelConnection(())) as observe,
+            patch("simagic_ffb_gui.bridge_lock_held", return_value=True) as held,
+            patch.object(self.window, "check_wheel") as check,
+        ):
+            self.window.start_wheel_monitor()
+            self.window.wheel_monitor.stop()
+            observe.return_value = connected
+            self.window.poll_wheel()
+            self.window.poll_wheel()
+            check.assert_not_called()
+            self.assertFalse(self.window.start_button.isEnabled())
+            held.return_value = False
+            self.window.poll_wheel()
+            check.assert_called_once_with()
+
+    def test_automatic_refresh_waits_for_input_device_nodes(self):
+        devices = ((Path("/sys/devices/usb/wheel"), ("Alpha Mini", 10)),)
+        with (
+            patch("simagic_ffb_gui.wheel_connection", return_value=WheelConnection(())) as observe,
+            patch("simagic_ffb_gui.bridge_lock_held", return_value=False),
+            patch.object(self.window, "check_wheel") as check,
+        ):
+            self.window.start_wheel_monitor()
+            self.window.wheel_monitor.stop()
+            observe.return_value = WheelConnection(devices, waiting_for_nodes=True)
+            self.window.poll_wheel()
+            self.window.poll_wheel()
+            check.assert_not_called()
+            observe.return_value = WheelConnection(devices)
+            self.window.poll_wheel()
+            self.window.poll_wheel()
+            check.assert_called_once_with()
+
+    def test_automatic_refresh_updates_permission_and_disconnect_status(self):
+        devices = ((Path("/sys/devices/usb/wheel"), ("Alpha Mini", 10)),)
+        with (
+            patch("simagic_ffb_gui.wheel_connection", return_value=WheelConnection(devices)) as observe,
+            patch("simagic_ffb_gui.bridge_lock_held", return_value=False),
+        ):
+            self.window.start_wheel_monitor()
+            self.window.wheel_monitor.stop()
+            self.check_wheel()
+            for permissions in (("uinput",), ()):
+                observe.return_value = WheelConnection(devices, permissions)
+                self.window.poll_wheel()
+                self.window.poll_wheel()
+                self.wait_for(lambda: self.window.copy_report_button.isEnabled())
+                self.assertEqual(self.window.start_button.isEnabled(), not permissions)
+            observe.return_value = WheelConnection(())
+            self.window.poll_wheel()
+            self.window.poll_wheel()
+        self.assertEqual(self.window.wheel_status.text(), "No supported SIMAGIC wheel connected.")
+        self.assertFalse(self.window.start_button.isEnabled())
 
     def test_close_cancels_in_progress_wheel_check(self):
         self.probe.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")

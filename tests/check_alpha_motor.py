@@ -52,20 +52,21 @@ class AlphaTrialTest(unittest.TestCase):
         self.assertEqual([p[1:4] for p in output.reports[-2:]],
                          [b"\x0a\x01\x03", b"\x0a\x05\x03"])
 
-    def test_untested_profile_can_only_open_through_explicit_trial(self):
+    def test_compatible_profile_can_use_native_or_legacy_trial_output(self):
         profile = SimpleNamespace(verified=False, trial_allowed=True, raw_path=RAW)
         with patch("motor.select_wheel", return_value=profile):
             self.assertIs(output_profile(EVENT, alpha_trial=True), profile)
+            self.assertIs(output_profile(EVENT, alpha_trial=False, native=True), profile)
             with patch("motor.os.open") as open_raw, self.assertRaisesRegex(ValueError, "ineligible"):
                 HidOutput(EVENT, expected_usb=USB)
             open_raw.assert_not_called()
 
     def test_incompatible_layout_cannot_open_even_during_trial(self):
         profile = SimpleNamespace(verified=False, trial_allowed=False, raw_path=RAW)
-        with (patch("motor.select_wheel", return_value=profile),
-              patch("motor.os.open") as open_raw,
-              self.assertRaisesRegex(ValueError, "ineligible")):
-            HidOutput(EVENT, expected_usb=USB, alpha_trial=True)
+        with patch("motor.select_wheel", return_value=profile), patch("motor.os.open") as open_raw:
+            for options in ({"alpha_trial": True}, {"native": True}):
+                with self.assertRaisesRegex(ValueError, "ineligible"):
+                    HidOutput(EVENT, expected_usb=USB, **options)
         open_raw.assert_not_called()
 
     def test_changed_usb_connection_cannot_open_raw_device(self):
