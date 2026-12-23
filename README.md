@@ -53,6 +53,18 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
 · [GTS lighting](COMMUNITY.md#gts-lighting)
 · [Development and diagnostics](docs/development.md)
 
+## Why I built this
+
+Built with AI assistance and tested on a real SIMAGIC wheel.
+
+Sorry, I was desperate to drift. I wanted to keep EAC enabled and stay on
+the same kernel, so naturally I built an entire force-feedback bridge.
+
+Maybe `simagic-ff` gets signed for the EAC kernel and I get to retire this
+thing. Maybe I stop updating it first. Or maybe I ask AI to rewrite it in C,
+because apparently “What language are we using?” is a question I ask
+*after* shipping v0.2.11.
+
 ## Acknowledgments
 
 - [linux-hori](https://github.com/alphanu1/linux-hori) demonstrated a Linux
