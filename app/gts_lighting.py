@@ -63,6 +63,14 @@ RPM_STAGE_COUNT = _STAGE_THRESHOLDS.stop - _STAGE_THRESHOLDS.start
 _SIMPRO_PORTS = {4010, 56789}
 _LISTEN_STATE = "0A"
 
+# These report ranges stayed fixed across the GTS captures with valid fields
+# on the verified Alpha Ultimate v195. The other bytes include editable fields
+# and preset data that varied in the captures. Always take that data from the
+# current wheel report when constructing a write.
+_GTS_LAYOUT_REGIONS = (slice(0, 8), slice(9, 24), slice(25, 27), slice(28, 33),
+                       slice(232, 233), slice(235, 241))
+_GTS_LAYOUT_FINGERPRINT = "fad3c16758cb275951d2f9e7e2404841f6318b44fe0290f2d25eb86fd6af8006"
+
 
 @dataclass(frozen=True)
 class ButtonLighting:
@@ -86,6 +94,7 @@ class LightingSnapshot:
     rpm_redline_enabled: bool | None = None
     buttons: tuple[ButtonLighting, ...] | None = None
     rpm_enrollment_mismatch: bool = False
+    compatible_preset: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,17 +112,23 @@ class _PaletteEnrollment:
     states: tuple[_PaletteState, ...]
     all_buttons: bool = False
 
-    def find_state(self, report: bytes) -> _PaletteState | None:
-        if self.digest != _palette_signature(report, all_buttons=self.all_buttons):
-            raise ValueError("The GTS lighting profile does not match the local enrollment")
+    def verify_layout(self, report: bytes, *, allow_compatible_preset: bool = False) -> bool:
+        if self.digest == _palette_signature(report, all_buttons=self.all_buttons):
+            return False
+        if allow_compatible_preset and _matches_gts_preset_layout(report):
+            return True
+        raise ValueError("The GTS lighting profile does not match the local enrollment")
+
+    def find_rpm_state(self, report: bytes) -> _PaletteState | None:
         settings = _rpm_settings(report)
         for state in self.states:
             if state.report_settings() == settings:
                 return state
         return None
 
-    def match(self, report: bytes) -> _PaletteState:
-        state = self.find_state(report)
+    def match(self, report: bytes, *, allow_compatible_preset: bool = False) -> _PaletteState:
+        self.verify_layout(report, allow_compatible_preset=allow_compatible_preset)
+        state = self.find_rpm_state(report)
         if state is None:
             raise ValueError("The GTS lighting profile does not match the local enrollment")
         return state
@@ -139,6 +154,12 @@ def profile_signature(report: bytes) -> str:
 def _validate_report_header(report: bytes) -> None:
     if len(report) != _PROFILE_SIZE or report[0] != _PROFILE_ID:
         raise ValueError("Unexpected GTS lighting profile report")
+
+
+def _matches_gts_preset_layout(report: bytes) -> bool:
+    _validate_report_header(report)
+    fingerprint = sha256(b"".join(report[region] for region in _GTS_LAYOUT_REGIONS)).hexdigest()
+    return fingerprint == _GTS_LAYOUT_FINGERPRINT
 
 
 def _mask_buttons(report: bytearray, all_buttons: bool) -> None:
@@ -374,17 +395,18 @@ def _uses_all_buttons(signature: str | _PaletteEnrollment) -> bool:
 
 def _snapshot(
     fd: int, profile: WheelProfile, report: bytes, signature: str | _PaletteEnrollment,
-    *, allow_changed_rpm: bool = False,
+    *, allow_changed_rpm: bool = False, allow_compatible_preset: bool = False,
 ) -> LightingSnapshot:
     palette = None
     rpm_enrollment_mismatch = False
+    compatible_preset = False
     if isinstance(signature, _PaletteEnrollment):
+        compatible_preset = signature.verify_layout(report, allow_compatible_preset=allow_compatible_preset)
+        state = signature.find_rpm_state(report)
         # Two states may mean an interrupted write. Require a complete saved
         # state before allowing any further edits in that case.
-        if allow_changed_rpm and len(signature.states) == 1:
-            state = signature.find_state(report)
-        else:
-            state = signature.match(report)
+        if state is None and (not allow_changed_rpm or len(signature.states) != 1):
+            raise ValueError("The GTS lighting profile does not match the local enrollment")
         rpm_enrollment_mismatch = state is None
         if state is not None:
             palette = state.palette
@@ -400,7 +422,7 @@ def _snapshot(
     try:
         buttons = tuple(_decode_button(name, report[offset]) for name, offset in _BUTTON_OFFSETS.items())
     except ValueError:
-        if _uses_all_buttons(signature):
+        if compatible_preset or _uses_all_buttons(signature):
             raise
     brightness, duplicate = (report[offset] for offset in _BRIGHTNESS_OFFSETS)
     if brightness != duplicate or brightness > 100:
@@ -417,6 +439,7 @@ def _snapshot(
         rpm_redline_enabled=palette.enabled if palette else None,
         buttons=buttons,
         rpm_enrollment_mismatch=rpm_enrollment_mismatch,
+        compatible_preset=compatible_preset,
     )
 
 
@@ -427,7 +450,8 @@ def read_lighting() -> LightingSnapshot:
         with _device(profile) as fd:
             _verify_firmware(fd, profile)
             report = _get_stable_profile(fd, profile)
-            return _snapshot(fd, profile, report, signature, allow_changed_rpm=True)
+            return _snapshot(fd, profile, report, signature,
+                             allow_changed_rpm=True, allow_compatible_preset=True)
 
 
 def enroll_rpm_palette(active: bytes, inactive: bytes) -> LightingSnapshot:
@@ -574,7 +598,8 @@ def apply_lighting(
             if report != snapshot._report:
                 raise ValueError(stale)
             signature = _enrolled_signature()
-            current = _snapshot(fd, profile, report, signature, allow_changed_rpm=True)
+            current = _snapshot(fd, profile, report, signature,
+                                allow_changed_rpm=True, allow_compatible_preset=True)
             if current != snapshot:
                 raise ValueError(stale)
             if not will_write:
@@ -593,14 +618,14 @@ def apply_lighting(
             updated[_STAGE_THRESHOLDS] = bytes(thresholds)
             try:
                 pending = None
-                migrate_buttons = bool(button_changes) and not _uses_all_buttons(signature)
+                migrate_buttons = bool(button_changes) and not current.compatible_preset and not _uses_all_buttons(signature)
                 if isinstance(signature, _PaletteEnrollment):
                     if migrate_buttons:
                         pending = replace(
                             signature, digest=_palette_signature(report, all_buttons=True), all_buttons=True,
                         )
                     if palette_changes or stages_edit:
-                        previous = signature.match(report)
+                        previous = signature.match(report, allow_compatible_preset=current.compatible_preset)
                         candidate = _PaletteState(thresholds, replace(previous.palette, **palette_changes))
                         settings = candidate.report_settings()
                         stage_end = RPM_STAGE_COUNT + 1
@@ -616,7 +641,8 @@ def apply_lighting(
                     _check_simpro_closed()
                     signature = _upgrade_enrollment(signature, report)
                 expected = bytes(updated)
-                result = _snapshot(fd, profile, expected, pending or signature, allow_changed_rpm=True)
+                result = _snapshot(fd, profile, expected, pending or signature,
+                                   allow_changed_rpm=True, allow_compatible_preset=current.compatible_preset)
                 if pending is not None:
                     _check_simpro_closed()
                     if migrate_buttons and signature != _enrolled_signature():

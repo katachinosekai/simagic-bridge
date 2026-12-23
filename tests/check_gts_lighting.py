@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from dataclasses import replace
+from hashlib import sha256
 from io import StringIO
 import json
 import os
@@ -356,6 +357,55 @@ class LightingTest(unittest.TestCase):
         self.assertEqual(lighting.read_lighting(), updated)
         with self.assertRaisesRegex(ValueError, "does not match"):
             lighting._snapshot(RAW_FD, updated._profile, bytes(expected), lighting._enrolled_signature())
+
+    def test_different_preset_with_verified_gts_layout_preserves_unedited_bytes(self):
+        self.enroll_test_buttons()
+        active, inactive = self.palette_capture()
+        lighting.enroll_rpm_palette(active, inactive)
+        digest = sha256(b"".join(active[region] for region in lighting._GTS_LAYOUT_REGIONS)).hexdigest()
+        original_enrollment = self.enrollment.read_bytes()
+        self.profile[74] ^= 1
+        self.profile[180] ^= 1
+        before = bytes(self.profile)
+        with patch.object(lighting, "_GTS_LAYOUT_FINGERPRINT", digest):
+            snapshot = lighting.read_lighting()
+            self.assertTrue(snapshot.compatible_preset)
+            self.assertFalse(snapshot.rpm_enrollment_mismatch)
+            self.assertEqual(snapshot.rpm_colors, self.palette.normal)
+
+            button = lighting.ButtonLighting("Blue", "ABS")
+            snapshot = lighting.apply_lighting(snapshot, buttons={"B1": button}, brightness=40)
+            expected = bytearray(before)
+            expected[51], expected[231], expected[234] = 0x51, 40, 40
+            self.assertEqual(self.profile, expected)
+            self.assertEqual(self.enrollment.read_bytes(), original_enrollment)
+
+            snapshot = lighting.apply_lighting(snapshot, rpm_redline_threshold=98)
+            edited_palette = replace(self.palette, threshold=98)
+            expected[50] = 98
+            expected[81:171] = render_matrix(edited_palette, snapshot.rpm_thresholds)
+            self.assertEqual(self.profile, expected)
+            self.assertEqual(lighting.read_lighting(), snapshot)
+
+            self.profile[240] ^= 1
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                lighting.read_lighting()
+
+    def test_compatible_preset_requires_all_button_values_and_matching_brightness(self):
+        self.enroll_test_buttons()
+        active, inactive = self.palette_capture()
+        lighting.enroll_rpm_palette(active, inactive)
+        digest = sha256(b"".join(active[region] for region in lighting._GTS_LAYOUT_REGIONS)).hexdigest()
+        with patch.object(lighting, "_GTS_LAYOUT_FINGERPRINT", digest):
+            self.profile[74] ^= 1
+            self.profile[234] += 1
+            with self.assertRaisesRegex(ValueError, "Unsupported GTS brightness"):
+                lighting.read_lighting()
+            self.profile[234] = self.profile[231]
+            self.profile[51] = 0
+            with self.assertRaisesRegex(ValueError, "Unsupported GTS B1"):
+                lighting.read_lighting()
+        self.assertEqual(self.writes, [])
 
     def test_masked_palette_edits_persist_without_writing_identical_hardware(self):
         active, inactive = self.palette_capture()

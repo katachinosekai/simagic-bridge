@@ -512,6 +512,8 @@ class GtsLightingWidget(QWidget):
             )
         elif self._applying:
             self.status.setText("Lighting settings applied and verified on the wheel.")
+        elif snapshot.compatible_preset:
+            self.status.setText("GTS layout verified. Editing the current wheel preset.")
         else:
             self.status.setText("Lighting settings read from the wheel.")
         self._job = None
