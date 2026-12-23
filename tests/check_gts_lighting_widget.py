@@ -3,6 +3,7 @@
 from dataclasses import replace
 from threading import Event, get_ident
 from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -54,12 +55,50 @@ class GtsLightingWidgetTest(unittest.TestCase):
             self.assertIn("Upper right (B4)", info.accessibleDescription())
             self.assertTrue(info.isEnabled())
 
-    def test_profile_mismatch_leaves_editing_disabled_and_explains_recovery(self):
+    def test_profile_mismatch_leaves_editing_disabled(self):
         self.read.side_effect = ValueError("The GTS lighting profile does not match the local enrollment")
         self.refresh()
-        self.assertIn("Restore the enrolled profile", self.widget.status.text())
+        self.assertIn("Editing is disabled", self.widget.status.text())
         self.assertFalse(self.widget.apply_button.isEnabled())
         self.assertFalse(any(marker.isEnabled() for marker in self.widget.wheel_map.markers.values()))
+
+    def test_tab_entry_reads_when_available_and_preserves_draft(self):
+        self.widget.set_available(False)
+        self.widget.set_tab_active(True)
+        self.read.assert_not_called()
+        self.widget.set_available(True)
+        self.wait_for(lambda: not self.widget.busy)
+        self.read.assert_called_once_with()
+        self.assertEqual(self.widget.color.currentText(), "Blue")
+
+        self.widget.color.setCurrentText("Red")
+        self.widget.set_tab_active(False)
+        self.widget.set_tab_active(True)
+        self.read.assert_called_once_with()
+        self.assertEqual(self.widget.color.currentText(), "Red")
+
+    def test_failing_tab_read_does_not_retry_on_availability_update(self):
+        self.read.side_effect = PermissionError("wheel access denied")
+        self.widget.set_tab_active(True)
+        self.wait_for(lambda: not self.widget.busy)
+        self.widget.set_available(True)
+        self.read.assert_called_once_with()
+        self.assertTrue(self.widget.refresh_button.isEnabled())
+        self.assertIn("wheel access denied", self.widget.status.text())
+
+    def test_rpm_mismatch_keeps_button_and_brightness_controls_available(self):
+        snapshot = SimpleNamespace(**{**vars(self.blue), "rpm_enrollment_mismatch": True})
+        self.read.return_value = snapshot
+        self.refresh()
+        self.assertIn("RPM settings differ from the saved palette", self.widget.status.text())
+        self.assertFalse(self.widget.palette_group.isVisible())
+        self.assertFalse(any(stage.isEnabled() for stage in self.widget.rpm_thresholds))
+        self.assertTrue(self.widget.effect.isEnabled())
+        self.assertTrue(self.widget.brightness.isEnabled())
+        self.widget.rpm_thresholds[0].setValue(80)
+        self.widget.brightness.setValue(10)
+        self.assertTrue(self.widget.apply_button.isEnabled())
+        self.assertEqual(self.widget._changes(), {"brightness": 10})
 
     def test_initial_read_and_confirmed_apply_show_verified_color(self):
         self.read.assert_not_called()

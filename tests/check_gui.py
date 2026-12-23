@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QProcess, Qt
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QTabWidget
 
 from simagic_ffb_gui import BridgeWindow, IDENTIFICATION_ERROR, main, steam_command
 from setup_requirements import WheelConnection
@@ -146,6 +146,16 @@ class BridgeWindowTest(unittest.TestCase):
         game.setCurrentIndex(0)
         self.assertFalse(redline.isEnabled())
         self.assertEqual(shlex.split(self.window.command.text()), prefix + command)
+
+    def test_gts_lighting_tab_starts_reading_on_selection(self):
+        lighting = self.window.gts_lighting
+        tabs = self.window.findChild(QTabWidget)
+        with patch("gts_lighting.read_lighting", side_effect=ValueError("test wheel unavailable")) as read:
+            read.assert_not_called()
+            tabs.setCurrentWidget(lighting)
+            self.wait_for(lambda: not lighting.busy)
+        read.assert_called_once_with()
+        self.assertIn("test wheel unavailable", lighting.status.text())
 
     def test_start_stop_and_close_use_the_local_pipe(self):
         for option in self.window.proton_options.values():

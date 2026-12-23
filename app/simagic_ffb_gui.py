@@ -291,6 +291,9 @@ class BridgeWindow(QWidget):
         self.wheelbase_settings.busy_changed.connect(self.update_actions)
         self.gts_lighting.busy_changed.connect(self.update_actions)
         self.app_updates.busy_changed.connect(self.update_actions)
+        tabs.currentChanged.connect(
+            lambda index: self.gts_lighting.set_tab_active(tabs.widget(index) is self.gts_lighting)
+        )
         self.update_command()
 
     @staticmethod

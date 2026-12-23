@@ -41,6 +41,7 @@ class GtsLightingWidget(QWidget):
         self._job = None
         self._applying = False
         self._available = True
+        self._read_on_entry = False
         self._palette_draft = {}
         self._button_saved = {}
         self._button_draft = {}
@@ -164,7 +165,7 @@ class GtsLightingWidget(QWidget):
             "Lighting controls are paused while the bridge or another wheel operation is running.", wordWrap=True,
         )
         layout.addWidget(self.unavailable_note)
-        self.status = QLabel("Read the wheel lighting profile to enable editing.",
+        self.status = QLabel("Waiting to read the wheel lighting profile.",
                              textFormat=Qt.TextFormat.PlainText, wordWrap=True)
         self.status.setAccessibleName("GTS lighting status")
         layout.addWidget(self.status)
@@ -178,6 +179,21 @@ class GtsLightingWidget(QWidget):
     def set_available(self, available):
         self._available = available
         self._update_controls()
+        self._read_when_available()
+
+    def set_tab_active(self, active):
+        self._read_on_entry = active and not self.busy
+        self._read_when_available()
+
+    def _read_when_available(self):
+        if self._read_on_entry and self.refresh_button.isEnabled():
+            self._read_on_entry = False
+            if not self._changes():
+                self._start(gts_lighting.read_lighting, applying=False)
+
+    @property
+    def _rpm_mismatch(self):
+        return getattr(self._snapshot, "rpm_enrollment_mismatch", False)
 
     @Slot()
     def _load_button(self):
@@ -247,9 +263,10 @@ class GtsLightingWidget(QWidget):
             brightness = self.brightness.value()
             if brightness != snapshot.brightness:
                 changes["brightness"] = brightness
-            thresholds = tuple(stage.value() for stage in self.rpm_thresholds)
-            if thresholds != snapshot.rpm_thresholds:
-                changes["rpm_thresholds"] = thresholds
+            if not self._rpm_mismatch:
+                thresholds = tuple(stage.value() for stage in self.rpm_thresholds)
+                if thresholds != snapshot.rpm_thresholds:
+                    changes["rpm_thresholds"] = thresholds
         for name, draft in self._palette_draft.items():
             selected = tuple(draft)
             if selected != getattr(snapshot, name):
@@ -275,7 +292,7 @@ class GtsLightingWidget(QWidget):
         self.brightness.setEnabled(extended)
         self.palette_group.setEnabled(extended and bool(self._palette_draft))
         for stage in self.rpm_thresholds:
-            stage.setEnabled(extended)
+            stage.setEnabled(extended and not self._rpm_mismatch)
         changes = self._changes() if writable else {}
         threshold_error = ""
         if "rpm_thresholds" in changes or "rpm_redline_threshold" in changes:
@@ -375,7 +392,8 @@ class GtsLightingWidget(QWidget):
             self.button.setCurrentIndex(self.button.findData(selected if selected in self._button_saved else "B4"))
         self._load_button()
         self._palette_draft = {}
-        if snapshot and snapshot.rpm_colors is not None and snapshot.rpm_redline_colors is not None:
+        if (snapshot and not self._rpm_mismatch
+                and snapshot.rpm_colors is not None and snapshot.rpm_redline_colors is not None):
             self._palette_draft = {
                 "rpm_colors": list(snapshot.rpm_colors), "rpm_redline_colors": list(snapshot.rpm_redline_colors),
             }
@@ -398,13 +416,17 @@ class GtsLightingWidget(QWidget):
             )
         elif error == "The GTS lighting profile does not match the local enrollment":
             self.status.setText(
-                "The wheel returned a lighting profile that differs from the saved enrollment. "
-                "Restore the enrolled profile in SimPro, close SimPro, then select Read lighting again."
+                "The wheel’s lighting layout differs from the saved enrollment. Editing is disabled."
             )
         elif error:
             self.status.setText(f"Could not read the wheel lighting profile. {error}")
         elif not snapshot.supports_extended_editing:
             self.status.setText("The wheel profile supports color editing for Upper right (B4) only.")
+        elif self._rpm_mismatch:
+            self.status.setText(
+                "The wheel’s RPM settings differ from the saved palette. "
+                "You can still edit button lighting and brightness."
+            )
         elif self._applying:
             self.status.setText("Lighting settings applied and verified on the wheel.")
         else:
