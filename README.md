@@ -5,9 +5,9 @@ Linux racing games. It reads steering and button inputs from the physical
 wheel, presents them to the game as a virtual wheel, and sends the game's
 force-feedback commands back to the wheelbase.
 
-The bridge runs in userspace through Linux's built-in input interfaces. It
-was built for [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org/en/secureboot#the-eac-kernel),
-which only loads kernel drivers signed by Nobara.
+The bridge uses Linux's built-in input interfaces from userspace. This
+provides a workaround on kernels that restrict locally built drivers,
+including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org/en/secureboot#the-eac-kernel).
 
 **[Download for Linux x86-64](https://github.com/katachinosekai/simagic-bridge/releases/latest/download/simagic-bridge-linux-x86_64.tar.gz)**
 · [Setup guide](COMMUNITY.md)
