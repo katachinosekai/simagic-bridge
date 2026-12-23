@@ -7,7 +7,6 @@
   <meta name="description" content="Explore the Simagic Bridge app for Linux.">
   <title>App preview · Simagic Bridge</title>
   <link rel="stylesheet" href="gallery.css">
-  <script src="gallery.js" defer></script>
 </head>
 <body>
   <main>
@@ -17,60 +16,26 @@
         <a class="download" href="https://github.com/katachinosekai/simagic-bridge/releases/latest">Download</a>
       </nav>
       <h1>Simagic Bridge</h1>
-      <p>App preview · Sample settings</p>
     </header>
 
     <div class="gallery" aria-label="App screens">
-      <article>
-        <a class="preview" id="bridge" href="images/bridge-window.png" aria-label="Enlarge Bridge">
-          <img src="images/bridge-window.png" width="1720" height="1160" alt="Bridge tab showing the wheel check, force mapping, start and stop controls, and a sample log.">
-          <h2>Bridge</h2>
-        </a>
-        <p>Check the wheel and run the bridge from the app.</p>
+      <article id="bridge">
+        <img src="images/bridge-window.png" width="1720" height="1160" alt="Bridge tab showing the wheel check, force mapping, start and stop controls, and a sample log.">
+        <h2>Bridge</h2>
       </article>
-      <article>
-        <a class="preview" id="steam-launch-options" href="images/steam-launch-options.png" aria-label="Enlarge Steam launch options">
-          <img src="images/steam-launch-options.png" width="1672" height="406" alt="Close-up of Steam helpers, Proton settings, and the generated command with GameMode and logging enabled.">
-          <h2>Steam launch options</h2>
-        </a>
-        <p>Copy a command to start the bridge in the background when Steam launches a game.</p>
+      <article id="steam-launch-options">
+        <img src="images/steam-launch-options.png" width="1672" height="406" alt="Close-up of Steam helpers, Proton settings, and the generated command with GameMode and logging enabled.">
+        <h2>Steam launch options</h2>
       </article>
-      <article>
-        <a class="preview" id="wheelbase-settings" href="images/wheelbase-settings.png" aria-label="Enlarge Wheelbase Settings">
-          <img src="images/wheelbase-settings.png" width="1720" height="1470" alt="Wheelbase Settings tab showing steering range, torque, smoothness, and feedback settings.">
-          <h2>Wheelbase Settings</h2>
-        </a>
-        <p>Wheelbase settings tested on Alpha Ultimate firmware v195.</p>
+      <article id="wheelbase-settings">
+        <img src="images/wheelbase-settings.png" width="1720" height="1470" alt="Wheelbase Settings tab showing steering range, torque, smoothness, and feedback settings.">
+        <h2>Wheelbase Settings</h2>
       </article>
-      <article>
-        <a class="preview" id="gts-lighting" href="images/gts-lighting.png" aria-label="Enlarge GTS Lighting">
-          <img src="images/gts-lighting.png" width="850" height="765" alt="GTS Lighting tab with a brightness slider, nine RPM sliders, and redline color swatches.">
-          <h2>GTS Lighting</h2>
-        </a>
-        <p>Lighting tested on a SIMAGIC GTS Leather wheel.</p>
+      <article id="gts-lighting">
+        <img src="images/gts-lighting.png" width="850" height="765" alt="GTS Lighting tab with a brightness slider, nine RPM sliders, and redline color swatches.">
+        <h2>GTS Lighting</h2>
       </article>
     </div>
   </main>
-
-  <dialog aria-labelledby="slide-title">
-    <div class="viewer">
-      <header class="viewer-top">
-        <h2 id="slide-title"></h2>
-        <div class="viewer-actions">
-          <button type="button" id="fullscreen">Fullscreen</button>
-          <button type="button" id="close" autofocus>Close</button>
-        </div>
-      </header>
-      <div class="stage">
-        <button type="button" id="previous" aria-label="Previous image">←</button>
-        <img id="slide" alt="">
-        <button type="button" id="next" aria-label="Next image">→</button>
-      </div>
-      <footer class="viewer-bottom">
-        <span id="position" aria-live="polite"></span>
-        <span class="keys">← / → to browse · Esc to close</span>
-      </footer>
-    </div>
-  </dialog>
 </body>
 </html>
