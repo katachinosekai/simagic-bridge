@@ -15,14 +15,26 @@ manager downloads them from the distribution's configured repositories
 and writes its output to a setup log. The release archive contains the
 bridge and installer. Runtime dependencies are installed separately.
 
-If the check finds a device-permission issue, it describes the applicable
-udev rule. Once an administrator has installed the optional setup helper,
-the app asks separately before requesting approval to apply each rule.
-Reconnect the wheel or restart the computer as instructed. You can rerun the
-check by reopening the app. The bridge and Steam wrapper run under your own
-account.
+### Allow device access
 
-### Install the device setup helper
+If device access is missing, **Install device permissions** explains the
+changes before asking for administrator approval. On Fedora and Nobara,
+the package manager checks the signature of the device permissions RPM
+using the system's trusted keys. The package adds two udev rules under
+`/usr/lib/udev/rules.d/` so the active local desktop session can access
+supported Alpha wheels and create virtual input devices through `/dev/uinput`.
+
+Reconnect the wheel or restart as instructed. Open Simagic Bridge again
+to recheck access. The bridge and Steam wrapper run under your own account.
+To remove the permissions package, run
+`sudo dnf remove simagic-bridge-device-permissions`, then reconnect the
+wheel and restart to refresh device permissions.
+
+### Manual device access setup
+
+Use the optional setup helper if the signed permissions RPM is unavailable
+through your configured package sources or release. Confirm the source of a
+package signing key with your administrator before trusting it.
 
 An administrator can copy `app/setup_admin.py` from a verified copy of the
 release kept in an administrator-controlled directory. Run the following
@@ -40,20 +52,21 @@ An administrator can also apply either rule directly with
 or by selecting `uinput` in place of `wheel`. Follow the output to apply the
 new permissions.
 
-## Run the wheel check
+## Share your wheelbase info
 
 1. Extract the bundle and open **Simagic Bridge**. Keep the `app/` folder
    beside the executable.
 2. The app checks for a wheelbase when it opens, reading the model and HID
    descriptor without opening motor output. Click **Check wheel** to retry
    after connecting or changing the wheelbase.
-3. Use **Copy compatibility report** to share the result. The report
-   includes the model, USB revision, and descriptor hash.
+3. Use **Copy compatibility report** and paste the result into a
+   [GitHub issue](https://github.com/katachinosekai/simagic-bridge/issues/new).
+   The report includes the model, USB revision, and descriptor hash.
 
-## Try force feedback
+## Alpha and Alpha Mini compatibility
 
-1. Leave **Force mapping** on **Full force feedback (DKMS)** to use the game's
-   gain setting. Choose **DKMS trial (20% gain)** to try a lower gain limit.
+1. Leave **Force mapping** on **Full force feedback** to use the game's
+   gain setting. Choose **20% firmware gain limit (test)** to try a lower gain limit.
 2. Copy the generated option into the game's **Properties → Launch Options**
    and start an offline session. Steam hides the physical wheel from the
    game by default and starts the bridge in the background. It can also reuse a

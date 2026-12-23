@@ -27,12 +27,12 @@ WHEEL_OPTIONS = (
     ("Legacy virtual (Steam shows physical wheel)", "--virtual-identity"),
 )
 FORCE_OPTIONS = (
-    ("Full force feedback (DKMS)", None),
-    ("DKMS trial (20% gain)", "--trial"),
+    ("Full force feedback", None),
+    ("20% firmware gain limit (test)", "--trial"),
 )
 FORCE_TOOLTIPS = {
-    None: "Normal full-range force feedback with gain controlled by the game.",
-    "--trial": "DKMS-style force feedback with a temporary 20% wheelbase gain ceiling.",
+    None: "Uses full-range force feedback with gain controlled by the game.",
+    "--trial": "Full-range force feedback with a temporary 20% wheelbase gain ceiling.",
 }
 FORCE_DEFAULT_HINT = "Full force feedback is the default for compatible Alpha wheelbases."
 PROTON_OPTIONS = (

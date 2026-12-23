@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from setup_admin import DNF
+from setup_admin import DEVICE_PERMISSIONS_PACKAGE, DNF, supports_dnf
 
 
 TITLE = "Simagic Bridge Setup"
@@ -19,6 +19,7 @@ APP_DIR = Path(__file__).resolve().parent
 PKEXEC = "/usr/bin/pkexec"
 SYSTEM_PYTHON = "/usr/bin/python3"
 SYSTEM_SETUP_HELPER = Path("/usr/local/libexec/simagic-bridge-setup.py")
+RPM = Path("/usr/bin/rpm")
 DEPENDENCY_NAMES = {"pyside6": "PySide6", "evdev": "python-evdev", "bubblewrap": "bubblewrap"}
 PERMISSION_MESSAGES = {
     "wheel": (
@@ -35,6 +36,7 @@ PERMISSION_MESSAGES = {
     ),
 }
 AUTHORIZATION_TEXT = "System setup requires administrator approval."
+DEVICE_RECONNECT = "Reconnect the wheel or restart to apply the new device permissions."
 
 
 class DesktopDialogs:
@@ -162,6 +164,46 @@ def trusted_setup_helper():
         return False
 
 
+def permissions_package_installed():
+    if not supports_dnf():
+        return False
+    try:
+        return subprocess.run([str(RPM), "-q", "--quiet", DEVICE_PERMISSIONS_PACKAGE],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=3).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def permissions_release_url():
+    from app_updater import UpdateError, read_build
+
+    try:
+        build = read_build(APP_DIR.parent)
+    except (OSError, UpdateError):
+        return None
+    if not build.github_repo:
+        return None
+    return (f"https://github.com/{build.github_repo}/releases/download/v{build.version}/"
+            f"{DEVICE_PERMISSIONS_PACKAGE}.noarch.rpm")
+
+
+def permissions_package_source():
+    if not supports_dnf():
+        return None
+    try:
+        query = subprocess.run(
+            [str(DNF), "--cacheonly", "--quiet", "repoquery", "--available",
+             "--queryformat", "%{name}", DEVICE_PERMISSIONS_PACKAGE],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3,
+        )
+        if query.returncode == 0 and DEVICE_PERMISSIONS_PACKAGE in query.stdout.splitlines():
+            return DEVICE_PERMISSIONS_PACKAGE
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return permissions_release_url()
+
+
 def run_setup(action, keys, dialogs):
     with setup_log() as log:
         log_path = log.name
@@ -171,6 +213,13 @@ def run_setup(action, keys, dialogs):
                 log.write(b"The selected packages cannot be installed with the system package manager.\n")
                 return 127, log_path
             setup_command = [str(DNF), "--assumeyes", "install", *names]
+        elif action == "permissions-rpm":
+            if (len(keys) != 1 or not isinstance(keys[0], str) or not supports_dnf()
+                    or keys[0] not in (DEVICE_PERMISSIONS_PACKAGE, permissions_release_url())):
+                log.write(b"The selected device permissions package is unavailable.\n")
+                return 127, log_path
+            setup_command = [str(DNF), "--setopt=localpkg_gpgcheck=1", "--setopt=gpgcheck=1",
+                             "--setopt=*.gpgcheck=1", "--assumeyes", "install", keys[0]]
         elif action == "permissions" and trusted_setup_helper():
             setup_command = [SYSTEM_PYTHON, "-I", "-S", str(SYSTEM_SETUP_HELPER), action, *keys]
         else:
@@ -194,14 +243,14 @@ def run_setup(action, keys, dialogs):
 
 
 def request_setup(dialogs, action, keys, message, label, success):
-    program = DNF if action == "packages" else SYSTEM_PYTHON
+    program = DNF if action in ("packages", "permissions-rpm") else SYSTEM_PYTHON
     if not all(os.access(path, os.X_OK) for path in (PKEXEC, program)):
         dialogs.inform(f"{message}\n\nSystem setup is unavailable. See the README for manual setup.")
         return False
     if action == "permissions" and not trusted_setup_helper():
         dialogs.inform(
-            f"{message}\n\nAn administrator must install the Simagic Bridge setup helper. "
-            "See the README for installation and manual setup."
+            f"{message}\n\nA signed device permissions package is unavailable. "
+            "See the README for manual device setup."
         )
         return False
     if not dialogs.confirm(f"{message}\n\n{AUTHORIZATION_TEXT}", label):
@@ -234,6 +283,22 @@ def dependency_summary(status):
     return ", ".join(DEPENDENCY_NAMES.get(key, key) for key in status.missing)
 
 
+def setup_device_access(permissions, dialogs):
+    if permissions_package_installed():
+        dialogs.inform(f"The device permissions package is already installed. {DEVICE_RECONNECT}")
+        return
+    source = permissions_package_source()
+    if source:
+        message = ("Install the signed Simagic Bridge device permissions package. "
+                   "It adds two udev rules for the active local desktop session.\n\n"
+                   + "\n\n".join(info[1] for info in PERMISSION_MESSAGES.values()))
+        request_setup(dialogs, "permissions-rpm", (source,), message,
+                      "Install device permissions", DEVICE_RECONNECT)
+        return
+    message = "\n\n".join(PERMISSION_MESSAGES[key][1] for key in permissions)
+    request_setup(dialogs, "permissions", permissions, message, "Set up device access", DEVICE_RECONNECT)
+
+
 def prepare_desktop(status, dialogs):
     if status.missing:
         packages = package_names(status.missing)
@@ -260,12 +325,8 @@ def prepare_desktop(status, dialogs):
             )
             return False
 
-    for key in status.permissions:
-        label, effects, afterwards = PERMISSION_MESSAGES[key]
-        if not request_setup(dialogs, "permissions", (key,), effects, label, afterwards):
-            break
-
     if status.permissions:
+        setup_device_access(status.permissions, dialogs)
         status = check_requirements()
     pending = [PERMISSION_MESSAGES[key][0].lower().removeprefix("allow ") for key in status.permissions]
     messages = list(status.notices)

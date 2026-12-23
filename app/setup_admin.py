@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 
 
 DNF = Path("/usr/bin/dnf")
+DEVICE_PERMISSIONS_PACKAGE = "simagic-bridge-device-permissions"
 UDEVADM = Path("/usr/bin/udevadm")
 RULES_DIRECTORY = Path("/etc/udev/rules.d")
 PACKAGES = {"pyside6": "python3-pyside6", "evdev": "python3-evdev", "bubblewrap": "bubblewrap"}
@@ -38,6 +39,14 @@ RULES = {
 }
 
 
+def supports_dnf() -> bool:
+    try:
+        distro = platform.freedesktop_os_release().get("ID")
+    except OSError:
+        return False
+    return distro in ("fedora", "nobara") and DNF.is_file() and os.access(DNF, os.X_OK)
+
+
 def package_names(missing: Iterable[str]) -> tuple[str, ...] | None:
     """Return the exact requested package names where system installation is supported."""
     keys = tuple(missing)
@@ -45,11 +54,7 @@ def package_names(missing: Iterable[str]) -> tuple[str, ...] | None:
         return None
     if not keys:
         return ()
-    try:
-        distro = platform.freedesktop_os_release().get("ID")
-    except OSError:
-        return None
-    if distro not in ("fedora", "nobara") or not DNF.is_file() or not os.access(DNF, os.X_OK):
+    if not supports_dnf():
         return None
     return tuple(PACKAGES[key] for key in keys)
 

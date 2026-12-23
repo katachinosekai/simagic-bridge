@@ -19,7 +19,7 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
   The app also supports wheelbase settings and lighting for an enrolled GTS
   Leather profile.
 - **Alpha and Alpha Mini** — The bridge enables
-  [full force feedback](COMMUNITY.md#try-force-feedback) when the wheel's
+  [full force feedback](COMMUNITY.md#alpha-and-alpha-mini-compatibility) when the wheel's
   USB output layout matches.
 
 ## Games tested

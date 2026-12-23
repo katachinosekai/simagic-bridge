@@ -43,6 +43,7 @@ class SetupBootstrapChecks(unittest.TestCase):
         accessible = patch.object(setup.os, "access", return_value=True)
         accessible.start()
         self.addCleanup(accessible.stop)
+        self.enterContext(patch.object(setup, "supports_dnf", return_value=False))
 
     def test_check_setup_lists_issues_without_launching_or_prompting(self):
         status = Status(("pyside6",), ("wheel",), ("Reconnect your wheel.",))
@@ -97,7 +98,7 @@ class SetupBootstrapChecks(unittest.TestCase):
         run.assert_not_called()
 
     def test_install_and_permissions_require_individual_consent_and_recheck(self):
-        dialogs = FakeDialogs(True, True, True)
+        dialogs = FakeDialogs(True, True)
         installed = Status(permissions=("wheel", "uinput"))
         with (
             patch.object(setup, "package_names", return_value=("python-pyside6",)),
@@ -108,13 +109,13 @@ class SetupBootstrapChecks(unittest.TestCase):
             self.assertTrue(setup.prepare_desktop(Status(("pyside6",)), dialogs))
         self.assertEqual(check.call_count, 2)
         self.assertEqual([call.args[:2] for call in run.call_args_list], [
-            ("packages", ("pyside6",)), ("permissions", ("wheel",)), ("permissions", ("uinput",)),
+            ("packages", ("pyside6",)), ("permissions", ("wheel", "uinput")),
         ])
         self.assertEqual([label for _, label in dialogs.questions], [
-            "Install requirements", "Allow wheel access", "Allow virtual input access",
+            "Install requirements", "Set up device access",
         ])
         self.assertIn("create virtual input devices", dialogs.questions[-1][0])
-        self.assertIn("Restart", dialogs.information[-1])
+        self.assertIn("restart", dialogs.information[-1])
 
     def test_unsupported_distribution_does_not_prompt_or_elevate(self):
         dialogs = FakeDialogs()
@@ -135,8 +136,48 @@ class SetupBootstrapChecks(unittest.TestCase):
                     patch.object(setup, "check_requirements", return_value=status),
                 ):
                     self.assertTrue(setup.prepare_desktop(status, dialogs))
-                run.assert_called_once_with("permissions", ("wheel",), dialogs)
+                run.assert_called_once_with("permissions", ("wheel", "uinput"), dialogs)
                 self.assertIn("Still unavailable", dialogs.information[-1])
+
+    def test_signed_permissions_use_one_prompt_and_no_separate_helper(self):
+        status = Status(permissions=("wheel", "uinput"))
+        source = setup.DEVICE_PERMISSIONS_PACKAGE
+        dialogs = FakeDialogs(True)
+        with (
+            patch.object(setup, "permissions_package_source", return_value=source),
+            patch.object(setup, "trusted_setup_helper", return_value=False),
+            patch.object(setup, "check_requirements", return_value=Status()) as check,
+            patch.object(setup, "run_setup", return_value=(0, "/tmp/setup log")) as run,
+        ):
+            self.assertTrue(setup.prepare_desktop(status, dialogs))
+        run.assert_called_once_with("permissions-rpm", (source,), dialogs)
+        check.assert_called_once_with()
+        message, label = dialogs.questions[0]
+        self.assertEqual(label, "Install device permissions")
+        self.assertIn("signed", message)
+        self.assertIn("hidraw", message)
+        self.assertIn("/dev/uinput", message)
+        self.assertIn("administrator approval", message)
+
+    def test_canceling_device_package_or_already_installed_avoids_elevation(self):
+        status = Status(permissions=("wheel",))
+        for installed in (False, True):
+            dialogs = FakeDialogs(False)
+            with (
+                self.subTest(installed=installed),
+                patch.object(setup, "permissions_package_installed", return_value=installed),
+                patch.object(setup, "permissions_package_source",
+                             return_value=setup.DEVICE_PERMISSIONS_PACKAGE) as source,
+                patch.object(setup, "check_requirements", return_value=status),
+                patch.object(setup, "run_setup") as run,
+            ):
+                self.assertTrue(setup.prepare_desktop(status, dialogs))
+                run.assert_not_called()
+                if installed:
+                    source.assert_not_called()
+                    self.assertFalse(dialogs.questions)
+                else:
+                    self.assertEqual(len(dialogs.questions), 1)
 
     def test_failure_retry_requires_a_new_affirmative_action(self):
         dialogs = FakeDialogs(True, True)
@@ -213,6 +254,28 @@ class SetupBootstrapChecks(unittest.TestCase):
             cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
 
+    def test_permissions_package_install_enforces_signatures_and_rejects_other_assets(self):
+        source = "https://github.com/example/project/releases/download/v1.2.3/simagic-bridge-device-permissions.noarch.rpm"
+        with (
+            tempfile.TemporaryDirectory() as state,
+            patch.dict(os.environ, {"XDG_STATE_HOME": state}),
+            patch.object(setup, "supports_dnf", return_value=True),
+            patch.object(setup, "permissions_release_url", return_value=source),
+            patch.object(setup.subprocess, "Popen") as popen,
+        ):
+            self.assertEqual(setup.run_setup("permissions-rpm", ("https://example.org/unrelated.rpm",),
+                                             FakeDialogs())[0], 127)
+            popen.assert_not_called()
+            process = popen.return_value.__enter__.return_value
+            process.stdout = io.BytesIO()
+            process.wait.return_value = 0
+            self.assertEqual(setup.run_setup("permissions-rpm", (source,), FakeDialogs())[0], 0)
+        popen.assert_called_once_with(
+            ["/usr/bin/pkexec", "--disable-internal-agent", "/usr/bin/dnf", "--setopt=localpkg_gpgcheck=1",
+             "--setopt=gpgcheck=1", "--setopt=*.gpgcheck=1", "--assumeyes", "install", source],
+            cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+
     def test_missing_helper_never_requests_permission_setup(self):
         dialogs = FakeDialogs()
         with (
@@ -221,7 +284,7 @@ class SetupBootstrapChecks(unittest.TestCase):
         ):
             self.assertFalse(setup.request_setup(dialogs, "permissions", ("wheel",), "Allow?", "Allow", "Done."))
         self.assertFalse(dialogs.questions)
-        self.assertIn("administrator must install", dialogs.information[0])
+        self.assertIn("signed device permissions package is unavailable", dialogs.information[0])
         run.assert_not_called()
 
     def test_system_helper_and_every_parent_need_root_controlled_paths(self):
