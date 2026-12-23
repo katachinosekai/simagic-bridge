@@ -49,7 +49,7 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
   </tr>
   <tr>
     <td align="center">
-      <img src="https://katachinosekai.github.io/simagic-bridge/images/wheelbase-settings.png" width="360" alt="Wheelbase Settings tab with steering and force feedback controls"><br>Wheelbase Settings
+      <img src="https://katachinosekai.github.io/simagic-bridge/images/wheelbase-settings.png" width="360" alt="Wheelbase Settings tab showing example steering and force feedback settings"><br>Wheelbase Settings<br>Example only<br><a href="docs/wheelbase-profile.md">My wheelbase profile</a>
     </td>
     <td align="center">
       <img src="https://katachinosekai.github.io/simagic-bridge/images/gts-lighting.png" width="360" alt="GTS Lighting tab with the wheel diagram, RPM sliders, and redline colors"><br>GTS Lighting
