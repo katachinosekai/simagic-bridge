@@ -29,7 +29,7 @@ RULES = {
         "72-simagic-bridge-alpha.rules",
         "# Simagic Bridge: original Alpha-series input and force feedback\n"
         f'SUBSYSTEM=="input", KERNEL=="event[0-9]*", {_WHEEL}, TAG+="uaccess"\n'
-        f'SUBSYSTEM=="hidraw", KERNEL=="hidraw[0-9]*", {_WHEEL}, TAG+="uaccess"\n',
+        f'SUBSYSTEM=="hidraw", KERNEL=="hidraw[0-9]*", {_WHEEL}, MODE="0666", TAG+="uaccess"\n',
     ),
     "uinput": (
         "72-simagic-bridge-uinput.rules",
