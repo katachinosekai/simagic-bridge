@@ -3,12 +3,12 @@
 from dataclasses import replace
 from threading import Event, get_ident
 from time import monotonic, sleep
-from dataclasses import replace
 import unittest
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMessageBox, QScrollArea, QSpinBox
 
 import gts_lighting
 from gts_lighting_widget import GtsLightingWidget
@@ -91,8 +91,9 @@ class GtsLightingWidgetTest(unittest.TestCase):
         self.read.return_value = snapshot
         self.refresh()
         self.assertIn("RPM settings differ from the saved palette", self.widget.status.text())
-        self.assertFalse(self.widget.palette_group.isVisible())
+        self.assertFalse(self.widget.redline_group.isVisible())
         self.assertFalse(any(stage.isEnabled() for stage in self.widget.rpm_thresholds))
+        self.assertFalse(any(slider.isEnabled() for slider in self.widget.rpm_sliders))
         self.assertTrue(self.widget.effect.isEnabled())
         self.assertTrue(self.widget.brightness.isEnabled())
         self.widget.rpm_thresholds[0].setValue(80)
@@ -224,16 +225,32 @@ class GtsLightingWidgetTest(unittest.TestCase):
         original = replace(self.blue, rpm_colors=greens, rpm_redline_colors=reds, rpm_redline_enabled=True)
         self.read.return_value = original
         self.refresh()
-        self.assertTrue(self.widget.palette_group.isVisible())
+        self.assertTrue(self.widget.redline_group.isVisible())
         normal = self.widget.rpm_color_fields["rpm_colors"]
         redline = self.widget.rpm_color_fields["rpm_redline_colors"]
-        normal.setCurrentText("Blue")
-        self.widget.rpm_led.setCurrentIndex(8)
-        self.assertEqual(normal.currentText(), "Green")
-        redline.setCurrentText("Off")
-        self.widget.rpm_led.setCurrentIndex(0)
-        self.assertEqual(normal.currentText(), "Blue")
-        self.assertEqual(redline.currentText(), "Red")
+        self.assertEqual(len(normal), 9)
+        self.assertEqual(len(redline), 9)
+        names = [action.text() for action in normal[0].menu().actions()]
+        self.assertEqual(names, list(gts_lighting.COLOR_CHOICES))
+        normal[0].menu().actions()[names.index("Blue")].trigger()
+        menu = redline[8].menu()
+        opened = []
+
+        def select_off():
+            opened.append(menu.isVisible())
+            menu.setActiveAction(menu.actions()[names.index("Off")])
+            QTest.keyClick(menu, Qt.Key.Key_Return)
+            menu.close()
+
+        redline[8].setFocus()
+        QTimer.singleShot(20, select_off)
+        QTest.keyClick(redline[8], Qt.Key.Key_Space)
+        self.assertEqual(opened, [True])
+        self.assertEqual(normal[0].accessibleName(), "LED 1 normal color, Blue")
+        self.assertEqual(normal[8].accessibleName(), "LED 9 normal color, Green")
+        self.assertEqual(redline[0].accessibleName(), "LED 1 redline color, Red")
+        self.assertEqual(redline[8].accessibleName(), "LED 9 redline color, Off")
+        self.apply.assert_not_called()
         self.widget.redline_enabled.setChecked(False)
         self.widget.redline_threshold.setValue(94)
         self.assertFalse(self.widget.apply_button.isEnabled())
@@ -255,6 +272,47 @@ class GtsLightingWidgetTest(unittest.TestCase):
         self.apply.assert_called_once_with(original, **changes)
         self.assertIn("LED 9 redline color from Red to Off", question.call_args.args[2])
         self.assertFalse(self.widget.apply_button.isEnabled())
+
+    def test_sliders_and_percentage_fields_stage_the_same_changes(self):
+        self.refresh()
+        stage = self.widget.rpm_thresholds[0]
+        slider = self.widget.rpm_sliders[0]
+        self.assertEqual(slider.orientation(), Qt.Orientation.Vertical)
+        self.assertEqual(slider.value(), 84)
+        QTest.keyClick(slider, Qt.Key.Key_Down)
+        self.assertEqual(stage.value(), 83)
+        stage.lineEdit().selectAll()
+        QTest.keyClicks(stage.lineEdit(), "81")
+        QTest.keyClick(stage.lineEdit(), Qt.Key.Key_Return)
+        self.assertEqual(slider.value(), 81)
+        self.assertFalse(self.widget.redline_group.isVisible())
+        self.assertTrue(all(field.isHidden() for field in self.widget.rpm_color_fields["rpm_colors"]))
+
+        brightness = self.widget.brightness
+        brightness_slider = self.widget.brightness_slider
+        self.assertEqual(brightness_slider.orientation(), Qt.Orientation.Horizontal)
+        self.assertEqual(brightness.buttonSymbols(), QSpinBox.ButtonSymbols.NoButtons)
+        QTest.keyClick(brightness_slider, Qt.Key.Key_Right)
+        self.assertEqual(brightness.value(), 1)
+        brightness.setValue(25)
+        self.assertEqual(brightness_slider.value(), 25)
+        self.assertEqual(self.widget._changes(), {"brightness": 25, "rpm_thresholds": (81,) + self.blue.rpm_thresholds[1:]})
+        self.assertTrue(self.widget.apply_button.isEnabled())
+        self.apply.assert_not_called()
+
+    def test_rpm_editor_fits_the_default_window_width_when_enrolled(self):
+        self.read.return_value = replace(
+            self.blue, rpm_colors=(4,) * 9, rpm_redline_colors=(1,) * 9, rpm_redline_enabled=True,
+        )
+        self.widget.resize(610, 565)
+        self.refresh()
+        self.app.processEvents()
+        scroll = self.widget.findChild(QScrollArea)
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+        for swatch, slider, field in zip(self.widget.rpm_color_fields["rpm_colors"],
+                                         self.widget.rpm_sliders, self.widget.rpm_thresholds):
+            self.assertLess(swatch.y(), slider.y())
+            self.assertLess(slider.y(), field.y())
 
     def test_failed_apply_requires_fresh_read_before_editing(self):
         self.refresh()
