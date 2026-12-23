@@ -75,20 +75,6 @@ helper in place. Follow the output to apply the permissions.
    [GitHub issue](https://github.com/katachinosekai/simagic-bridge/issues/new).
    The report includes the model, USB revision, and descriptor hash.
 
-## Alpha and Alpha Mini compatibility
-
-1. Leave **Force mapping** on **Full force feedback** to use game-controlled
-   gain on a matching USB layout. Use **20% firmware gain limit (test)** to
-   try a lower wheelbase gain limit.
-2. Copy the generated command into the game's **Properties → Launch Options**
-   and start an offline session.
-3. Check steering, buttons, force feedback, and whether force feedback stops
-   when the session ends. Report your model, USB revision, and game.
-
-Bridge checks the wheel's output layout before enabling force feedback.
-If you have an older Steam command with a legacy force option, copy a new
-one from the app to use the current defaults.
-
 ## Steam launch options
 
 **Run from the GUI** starts and stops the bridge in the app.
