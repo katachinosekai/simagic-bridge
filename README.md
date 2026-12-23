@@ -43,11 +43,8 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
 
 <table>
   <tr>
-    <td align="center">
-      <img src="https://katachinosekai.github.io/simagic-bridge/images/bridge-window.png" width="360" alt="Bridge tab with Full force feedback selected"><br>Bridge
-    </td>
-    <td align="center">
-      <img src="https://katachinosekai.github.io/simagic-bridge/images/steam-launch-options.png" width="360" alt="Steam launch command with helper and Proton options"><br>Steam launch options
+    <td colspan="2" align="center">
+      <img src="https://katachinosekai.github.io/simagic-bridge/images/bridge-window.png" width="720" alt="Bridge tab with Full force feedback selected and Steam launch options visible"><br>Bridge
     </td>
   </tr>
   <tr>
