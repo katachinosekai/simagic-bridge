@@ -53,9 +53,13 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
 · [GTS lighting](COMMUNITY.md#gts-lighting)
 · [Development and diagnostics](docs/development.md)
 
-## Why I built this
+## AI contribution
 
-Built with AI assistance and tested on a real SIMAGIC wheel.
+**ChatGPT and Codex (OpenAI)** helped write and debug the code, develop
+automated tests, and draft the documentation. I directed the project and
+tested the bridge on a real SIMAGIC wheel.
+
+## Why I built this
 
 Sorry, I was desperate to drift. I wanted to keep EAC enabled and stay on
 the same kernel, so naturally I built an entire force-feedback bridge.
