@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Run a Steam command while the SIMAGIC force-feedback bridge is ready."""
+
+import argparse
+from contextlib import ExitStack, closing, suppress
+from datetime import datetime
+import os
+from pathlib import Path
+from selectors import DefaultSelector, EVENT_READ
+import signal
+import subprocess
+import sys
+from threading import Event, Thread
+import time
+
+from alpha_profile import select_wheel
+from bridge_state import ForceMode, bridge_lock_held, ready_reusable_bridge
+from local_gain import local_gain_enabled
+from wheel_visibility import hidden_game_command
+
+
+READY = b"READY\n"
+READY_TIMEOUT = 10
+STOP_TIMEOUT = 3
+RPM_STOP_TIMEOUT = 1
+POLL_INTERVAL = 0.1
+BRIDGE_FLAGS = {
+    ForceMode.NATIVE: ("--dkms-force",),
+    ForceMode.DKMS_TRIAL: ("--dkms-force", "--trial"),
+    ForceMode.BALANCED: (),
+    ForceMode.ALPHA_TRIAL: ("--alpha-trial",),
+    ForceMode.ALPHA_LOCAL: ("--alpha-local",),
+}
+FORCE_MODE_NAMES = {
+    ForceMode.NATIVE: "native force feedback",
+    ForceMode.DKMS_TRIAL: "DKMS trial (20% firmware gain)",
+    ForceMode.BALANCED: "balanced force feedback",
+    ForceMode.ALPHA_TRIAL: "Alpha compatibility trial (bounded output)",
+    ForceMode.ALPHA_LOCAL: "Alpha local mode (game-controlled gain)",
+    ForceMode.STEERING_ONLY: "steering-only diagnostics",
+    None: "unknown force settings",
+}
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        description="Start or reuse the SIMAGIC bridge and run a foreground game command.",
+        usage="%(prog)s [--trial | --balanced | --alpha-trial | --alpha-local] "
+              "[--native-identity | --hide-physical | --virtual-identity] "
+              "[--gts-rpm ac [--gts-max-rpm RPM]] "
+              "-- COMMAND [ARG ...]",
+        epilog="Without a force option, the game can use an existing bridge's settings.",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--trial", dest="force_mode", action="store_const", const=ForceMode.DKMS_TRIAL,
+                      help="Limit firmware gain to 20%%")
+    mode.add_argument("--balanced", dest="force_mode", action="store_const", const=ForceMode.BALANCED,
+                      help="Use the bounded software mapping")
+    mode.add_argument("--alpha-trial", dest="force_mode", action="store_const", const=ForceMode.ALPHA_TRIAL,
+                      help="Use the bounded Alpha hardware trial")
+    mode.add_argument("--alpha-local", dest="force_mode", action="store_const", const=ForceMode.ALPHA_LOCAL,
+                      help="Use the saved gain setting for the connected compatible Alpha wheel")
+    wheel = parser.add_mutually_exclusive_group()
+    wheel.add_argument("--native-identity", dest="wheel_mode", action="store_const", const="native",
+                       help="Mirror the selected Alpha wheel identity and hide the physical wheel (default)")
+    wheel.add_argument("--hide-physical", dest="wheel_mode", action="store_const", const="hide",
+                       help="Use the legacy virtual identity and hide the physical wheel")
+    wheel.add_argument("--virtual-identity", dest="wheel_mode", action="store_const", const="virtual",
+                       help="Use the legacy virtual identity and leave the physical wheel visible")
+    parser.add_argument("--gts-rpm", choices=("ac",),
+                        help="Drive the GTS RPM LEDs from Assetto Corsa telemetry")
+    parser.add_argument("--gts-max-rpm", type=int, metavar="RPM",
+                        help="Fallback redline for Assetto Corsa (1–30000 RPM)")
+    parser.set_defaults(wheel_mode="native")
+    options = argv
+    command = []
+    if "--" in argv:
+        separator = argv.index("--")
+        options, command = argv[:separator], argv[separator + 1:]
+    args = parser.parse_args(options)
+    if args.force_mode in (ForceMode.ALPHA_TRIAL, ForceMode.ALPHA_LOCAL) and args.wheel_mode == "virtual":
+        parser.error("Alpha compatibility mode requires the physical wheel to be hidden")
+    if args.gts_max_rpm is not None and (args.gts_rpm != "ac" or not 1 <= args.gts_max_rpm <= 30000):
+        parser.error("--gts-max-rpm requires --gts-rpm ac and a value between 1 and 30000")
+    if not command:
+        parser.error("pass the game command and its arguments after --")
+    return args, command
+
+
+def wait_for_ready(bridge, ready_fd, interrupted):
+    deadline = time.monotonic() + READY_TIMEOUT
+    received = b""
+    with DefaultSelector() as selector:
+        selector.register(ready_fd, EVENT_READ)
+        while not interrupted():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("timed out waiting for the bridge to become ready")
+            if not selector.select(min(remaining, POLL_INTERVAL)):
+                continue
+            chunk = os.read(ready_fd, len(READY) + 1 - len(received))
+            if not chunk:
+                if received == READY and bridge.poll() is None:
+                    return True
+                raise RuntimeError("bridge closed the readiness pipe before becoming ready")
+            received += chunk
+            if not READY.startswith(received):
+                raise RuntimeError("bridge sent an invalid readiness message")
+    return False
+
+
+def effective_force_mode(requested, profile):
+    if requested is ForceMode.ALPHA_LOCAL and not local_gain_enabled(profile.diagnostics()):
+        return ForceMode.ALPHA_TRIAL
+    return requested
+
+
+def matching_bridge(profile, requested):
+    session = ready_reusable_bridge(profile)
+    if session is None:
+        return None
+    mode = effective_force_mode(requested, profile)
+    if mode is not None and session.force_mode is not mode:
+        raise RuntimeError(f"The existing {session.owner} bridge uses {FORCE_MODE_NAMES[session.force_mode]}. "
+                           f"The requested force mode is {FORCE_MODE_NAMES[mode]}. "
+                           "Stop the existing bridge and relaunch the game")
+    if mode is None and session.alpha_trial:
+        raise RuntimeError(f"The existing {session.owner} bridge is running the bounded Alpha trial. "
+                           "Stop the existing bridge and relaunch the game")
+    return session
+
+
+def wait_for_reusable_bridge(profile, requested, interrupted):
+    # A competing GUI or terminal may own the startup lock before publishing READY.
+    deadline = time.monotonic() + READY_TIMEOUT
+    while not interrupted():
+        session = matching_bridge(profile, requested)
+        if session is not None or not bridge_lock_held():
+            return session
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(remaining, POLL_INTERVAL))
+    return None
+
+
+def report_runtime_error(log_file, message):
+    print(f"simagic-ffb-run: {message}", file=sys.stderr)
+    try:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        with log_file.open("a") as log:
+            print(f"{datetime.now().isoformat(sep=' ', timespec='seconds')} {message}", file=log)
+    except OSError as error:
+        print(f"simagic-ffb-run: could not write to {log_file}: {error}", file=sys.stderr)
+
+
+def report_bridge_loss(log_file, description):
+    report_runtime_error(log_file, f"SIMAGIC bridge lost while the game is running ({description}). "
+                         "Relaunch the game to reconnect the wheel.")
+
+
+def drive_rpm_lights(args, profile, stop, log_file):
+    try:
+        from gts_rpm import run_rpm_lights
+        from rpm_telemetry import rpm_samples
+
+        samples = rpm_samples(args.gts_rpm, stop, max_rpm=args.gts_max_rpm, include_buttons=True)
+        with closing(samples):
+            run_rpm_lights(profile, samples, stop)
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        report_runtime_error(log_file, f"GTS RPM lights stopped: {error}")
+
+
+def start_bridge(files, args, profile, log_file, *, force_mode):
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    read_fd, write_fd = os.pipe()
+    ready_read = files.enter_context(os.fdopen(read_fd, "rb"))
+    ready_write = files.enter_context(os.fdopen(write_fd, "wb"))
+    read_fd, write_fd = os.pipe()
+    lifetime_read = files.enter_context(os.fdopen(read_fd, "rb"))
+    lifetime_write = files.enter_context(os.fdopen(write_fd, "wb"))
+    command = [
+        sys.executable, str(Path(__file__).resolve().with_name("wheel_probe.py")),
+        "--live", "--grab", "--timeout", "0", "--log-file", str(log_file),
+        "--device", str(profile.event_path),
+        "--expected-usb", str(profile.usb_path), str(profile.usb_inode),
+        "--ready-fd", str(ready_write.fileno()),
+        "--lifetime-fd", str(lifetime_read.fileno()),
+    ]
+    command.extend(BRIDGE_FLAGS[force_mode or ForceMode.NATIVE])
+    if args.wheel_mode == "native":
+        command.append("--native-identity")
+    bridge = subprocess.Popen(
+        command,
+        pass_fds=(ready_write.fileno(), lifetime_read.fileno()),
+        start_new_session=True,
+    )
+    ready_write.close()
+    lifetime_read.close()
+    return bridge, ready_read, lifetime_write
+
+
+def finish(process, name):
+    try:
+        for escalate in (process.terminate, process.kill):
+            try:
+                process.wait(timeout=STOP_TIMEOUT)
+                return
+            except subprocess.TimeoutExpired:
+                escalate()
+        process.wait(timeout=STOP_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"simagic-ffb-run: could not stop {name}: {error}", file=sys.stderr)
+
+
+def main():
+    args, command = parse_args(sys.argv[1:])
+    hide_physical = args.wheel_mode != "virtual"
+    state_home = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+    log_file = Path(state_home) / "assetto-corsa-ffb" / "steam.log"
+    stop_signal = None
+
+    def request_stop(signum, _frame):
+        nonlocal stop_signal
+        if stop_signal is None:
+            stop_signal = signum
+
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, request_stop)
+
+    bridge = None
+    game = None
+    rpm_worker = None
+    rpm_stop = Event()
+    result = 1
+    with ExitStack() as files:
+        lifetime_write = None
+        try:
+            try:
+                profile = select_wheel()
+            except (OSError, ValueError) as error:
+                raise ValueError(f"{error}. Run wheel_probe.py --compatibility-report for details") from error
+            if args.force_mode in (ForceMode.ALPHA_TRIAL, ForceMode.ALPHA_LOCAL):
+                if not profile.trial_allowed:
+                    raise ValueError(f"{profile.model} has no approved bounded trial profile. "
+                                     "Run wheel_probe.py --compatibility-report for details")
+            elif not profile.verified:
+                raise ValueError(f"{profile.model} is not verified for this mode. "
+                                 "Run wheel_probe.py --compatibility-report for details")
+            reusable = matching_bridge(profile, args.force_mode)
+            ready = reusable is not None
+            if not ready and stop_signal is None:
+                bridge, ready_read, lifetime_write = start_bridge(
+                    files, args, profile, log_file, force_mode=effective_force_mode(args.force_mode, profile),
+                )
+                with ready_read:
+                    try:
+                        ready = wait_for_ready(bridge, ready_read.fileno(),
+                                               lambda: stop_signal is not None)
+                    except (OSError, RuntimeError):
+                        lifetime_write.close()
+                        finish(bridge, "bridge")
+                        bridge = None
+                        reusable = wait_for_reusable_bridge(profile, args.force_mode,
+                                                            lambda: stop_signal is not None)
+                        if reusable is None and stop_signal is None:
+                            raise
+                        ready = reusable is not None
+            if ready and stop_signal is None:
+                if reusable is not None:
+                    print(f"simagic-ffb-run: reusing {reusable.owner} bridge ({reusable.device})",
+                          file=sys.stderr)
+                if hide_physical:
+                    command = hidden_game_command(command, profile)
+                elif profile.usb_path.stat().st_ino != profile.usb_inode:
+                    raise ValueError("The selected Alpha wheel changed during bridge startup")
+                try:
+                    game = subprocess.Popen(command, start_new_session=hide_physical)
+                except OSError as error:
+                    result = 127 if isinstance(error, FileNotFoundError) else 126
+                    print(f"simagic-ffb-run: could not start game: {error}", file=sys.stderr)
+                else:
+                    if args.gts_rpm is not None and stop_signal is None:
+                        worker = Thread(target=drive_rpm_lights, args=(args, profile, rpm_stop, log_file),
+                                        name="GTS RPM", daemon=True)
+                        try:
+                            worker.start()
+                        except RuntimeError as error:
+                            report_runtime_error(log_file, f"Could not start GTS RPM lights: {error}")
+                        else:
+                            rpm_worker = worker
+                    bridge_lost = False
+                    while stop_signal is None:
+                        try:
+                            status = game.wait(timeout=POLL_INTERVAL)
+                        except subprocess.TimeoutExpired:
+                            status = None
+                        if not bridge_lost and stop_signal is None:
+                            if bridge is not None and bridge.poll() is not None:
+                                bridge_lost = True
+                                rpm_stop.set()
+                                report_bridge_loss(log_file, f"Steam-owned bridge exited with status {bridge.returncode}")
+                            elif reusable is not None and reusable != ready_reusable_bridge(profile):
+                                bridge_lost = True
+                                rpm_stop.set()
+                                report_bridge_loss(log_file, f"reused {reusable.owner} bridge is no longer ready")
+                        if status is not None:
+                            result = status if status >= 0 else 128 - status
+                            break
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"simagic-ffb-run: {error}. Bridge log: {log_file}", file=sys.stderr)
+        finally:
+            if rpm_worker is not None:
+                rpm_stop.set()
+                # Allow the LEDs to clear without letting a stalled HID call delay bridge teardown.
+                rpm_worker.join(timeout=RPM_STOP_TIMEOUT)
+                if rpm_worker.is_alive():
+                    report_runtime_error(log_file, "GTS RPM lights cleanup timed out")
+            if lifetime_write is not None:
+                lifetime_write.close()
+            if game is not None and stop_signal is not None:
+                if hide_physical:
+                    # Bubblewrap and the game are separate processes in this session.
+                    with suppress(ProcessLookupError):
+                        os.killpg(game.pid, stop_signal)
+                else:
+                    game.send_signal(stop_signal)
+            for process, name in ((bridge, "bridge"), (game, "game")):
+                if process is not None:
+                    finish(process, name)
+    return 128 + stop_signal if stop_signal is not None else result
+
+
+if __name__ == "__main__":
+    sys.exit(main())

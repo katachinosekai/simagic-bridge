@@ -1,0 +1,159 @@
+# SIMAGIC Alpha community test
+
+This Linux x86-64 build detects original SIMAGIC Alpha, Alpha Mini, and
+Alpha Ultimate wheelbases in normal USB mode. Normal force feedback has been
+verified on the Alpha Ultimate. Other models and firmware versions are
+candidates for the compatibility trial when their complete HID output
+layout matches.
+
+## Set up requirements
+
+Open **Simagic Bridge** from a bundle you trust. It checks the Python GUI
+and input libraries, Bubblewrap, and device access before opening.
+On Fedora and Nobara, **Install requirements** lists the missing packages
+and asks for approval before requesting system authentication. The package
+manager downloads them from the distribution's configured repositories
+and writes its output to a setup log. The release archive contains the
+bridge and installer. Runtime dependencies are installed separately.
+
+If the check finds a device-permission issue, it describes the applicable
+udev rule. Once an administrator has installed the optional setup helper,
+the app asks separately before requesting approval to apply each rule.
+Reconnect the wheel or restart the computer as instructed. You can rerun the
+check by reopening the app. The bridge and Steam wrapper run under your own
+account.
+
+### Install the device setup helper
+
+An administrator can copy `app/setup_admin.py` from a verified copy of the
+release kept in an administrator-controlled directory. Run the following
+from that directory as root to install the helper separately from the app.
+
+```sh
+install -d -o root -g root -m 0755 /usr/local/libexec
+install -o root -g root -m 0644 app/setup_admin.py /usr/local/libexec/simagic-bridge-setup.py
+```
+
+The helper and its parent directories must be root-owned paths with write
+access limited to root. App updates leave the installed helper in place.
+An administrator can also apply either rule directly with
+`/usr/bin/python3 -I -S /usr/local/libexec/simagic-bridge-setup.py permissions wheel`
+or by selecting `uinput` in place of `wheel`. Follow the output to apply the
+new permissions.
+
+## Run the wheel check
+
+1. Extract the bundle and open **Simagic Bridge**. Keep the `app/` folder
+   beside the executable.
+2. The app checks for a wheelbase when it opens, reading the model and HID
+   descriptor without opening motor output. Click **Check wheel** to retry
+   after connecting or changing the wheelbase.
+3. Use **Copy compatibility report** to share the result. The report
+   includes the model, USB revision, and descriptor hash.
+
+## Try force feedback
+
+1. If your wheel is eligible, select **Alpha Compatibility Force Test** under
+   **Force mapping**. Set any Steam launch helpers you normally use.
+2. Copy the generated option into the game's **Properties → Launch Options**
+   and start an offline session. Steam hides the physical wheel from the
+   game and starts the bridge in the background. It can also reuse a trial
+   bridge you started in the window if its force mapping matches the command.
+3. Check steering, buttons, force feedback, and that the force stops when
+   the session ends. Report your model, USB revision, game, and what you felt.
+
+The default trial limits force commands in software and preserves the
+wheelbase's current gain. On eligible unverified profiles, **Use game-controlled
+gain** switches to normal game-controlled force limits on the next bridge
+start. Turning it off restores the bounded trial. Your choice is saved locally
+for that model, USB revision, and descriptor. The GUI and the `--alpha-local`
+Steam launch option use the same setting. The separate `--alpha-trial` option
+always uses bounded output.
+
+An output-layout mismatch leaves the compatibility report available for
+diagnosis.
+
+## Steam launch options
+
+**Bridge** controls the wheel and force mapping. **Steam Helpers** adds
+MangoHud, GameMode, or OBS Game Capture to the generated command. Under
+**Proton Options**, you can enable a Proton log, use the WineD3D OpenGL
+fallback, disable Fsync or NTSync, or disable Xalia's gamepad navigation for
+Windows launchers and dialogs.
+
+Proton options start unchecked. Copy the resulting command into the game's
+Steam launch options to apply the selected settings to that game.
+
+## Wheelbase settings
+
+The app reads the verified Alpha Ultimate's firmware version and device
+settings over USB after detecting it at startup. Click **Refresh** in
+**Wheelbase Settings** to read them again with the game and bridge stopped.
+Edit the values, click **Apply changes**, and review the confirmation. The
+app reads the device again after applying the changes. The base's FFB
+strength and the game's gain are separate settings.
+
+On the verified Alpha Ultimate firmware, you can tune steering range and
+end stops, Max Torque, Smoothness, Feedback Frequency, and individual
+mechanical and game effects. Max Torque is stored as a percentage and
+shows its nominal equivalent in N·m. Use **Save as…** to save the displayed values on this PC.
+**Load** stages a preset for review before **Apply changes** writes it to
+the wheelbase. Power-cycle persistence of device settings has yet to be
+tested. The firmware link opens SIMAGIC's download center.
+
+## GTS lighting
+
+On a locally verified GTS profile, open **GTS Lighting** with SimPro and
+the bridge stopped. Read the profile to edit brightness, each of the seven
+RGB buttons' saved effects and colors, and nine RPM thresholds. Stage changes must keep the
+original order and ties, including the saved redline, to preserve the
+wheel's color layout. Button effect playback depends on the telemetry sender.
+The app verifies the enrolled profile before writing and reads back the
+complete profile afterward. Other profiles require separate verification
+with SimPro.
+
+Profiles with a verified pair of SimPro captures can also edit each LED's
+normal and redline colors, switch the redline effect on or off, and set its
+threshold at or above the highest normal stage. The pair records the
+colors hidden in each mode, so switching modes retains both palettes.
+
+### GTS RPM lights
+
+For an enrolled GTS Leather profile on the verified Alpha Ultimate,
+choose **Assetto Corsa** under **GTS RPM lights**, then copy the
+generated command into the game's Steam launch options.
+Keep SimPro closed during the game. The bridge uses the RPM thresholds
+already set on the GTS and clears its rev bar when telemetry stops.
+Assetto Corsa also triggers the saved ABS and Traction Control button
+effects while either system is actively intervening. Pit Limiter, DRS,
+and Flag are assignments you can save for other telemetry senders.
+
+Assetto Corsa sends current RPM after a driving session loads. The bridge
+reads the redline from `data/engine.ini` when the selected car provides that
+plain-text file. For cars shipped with packed data, enter the car's redline
+when generating the launch option.
+
+The GTS lighting commands were verified against SimPro captures. RPM
+support is experimental.
+
+## Bridge updates
+
+Open **Updates** and click **Check for updates**. When a compatible GitHub
+release is available, choose **Update** and confirm. The managed install
+keeps your previous build and uses the new build the next time you open
+Simagic Bridge. Existing Steam launch options keep the same launcher path.
+
+Update checks are available in builds configured with a GitHub release
+repository. Extracted copies can run directly from their folder. To set up
+the managed install, run `./install.sh` from a trusted, extracted bundle
+and open `~/.local/bin/simagic-ffb-gui`. Installation uses your account.
+
+## Runtime requirements
+
+- Linux x86-64 with system Python 3. The app needs PySide6 and Python evdev.
+- Bubblewrap at `/usr/bin/bwrap` for the game's device mask.
+- Fedora/Nobara automatic setup uses a Zenity or KDialog prompt and a desktop
+  polkit authentication agent. On other distributions, install the equivalent
+  packages through your system's software manager.
+- Permission to read the wheel's input device and access `/dev/uinput`.
+  Physical force feedback also needs access to the associated hidraw device.

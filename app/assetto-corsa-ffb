@@ -1,0 +1,26 @@
+#!/usr/bin/env sh
+set -eu
+
+launcher=$(readlink -f -- "$0")
+base_dir=$(dirname -- "$launcher")
+if [ "${1-}" = "--help" ] || [ "${1-}" = "-h" ]; then
+    printf '%s\n' 'Start the Assetto Corsa SIMAGIC bridge. Launch the game separately.' \
+        'Default: DKMS-style effect reports and game-controlled firmware gain.' \
+        'First argument --balanced: use the previous bounded software mapping.' \
+        'Use --trial for the temporary 20% firmware gain limit.'
+    exec python3 "$base_dir/wheel_probe.py" --help
+fi
+
+case "${1-}" in
+    --balanced)
+        shift
+        ;;
+    *)
+        set -- --dkms-force "$@"
+        ;;
+esac
+
+state_dir="${XDG_STATE_HOME:-"$HOME/.local/state"}/assetto-corsa-ffb"
+mkdir -p -- "$state_dir"
+exec python3 "$base_dir/wheel_probe.py" --live --grab --timeout 1800 \
+    --log-file "$state_dir/bridge.log" "$@"
