@@ -41,9 +41,26 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
 
 ## Explore the app
 
-<a href="https://katachinosekai.github.io/simagic-bridge/"><img src="docs/images/bridge-window.png" width="460" alt="Open the interactive Simagic Bridge app gallery"></a>
+Select a screenshot to enlarge it. Use the arrow keys to move between images.
 
-[Open the interactive gallery](https://katachinosekai.github.io/simagic-bridge/) to see the Bridge, Steam options, Wheelbase Settings, and GTS Lighting. Use the arrow keys to move between images.
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://katachinosekai.github.io/simagic-bridge/#bridge"><img src="docs/images/bridge-window.png" width="360" alt="Bridge tab with wheel detection and start and stop controls"><br>Bridge</a>
+    </td>
+    <td align="center">
+      <a href="https://katachinosekai.github.io/simagic-bridge/#steam-launch-options"><img src="docs/images/steam-launch-options.png" width="360" alt="Steam launch command with helper and Proton options"><br>Steam launch options</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="https://katachinosekai.github.io/simagic-bridge/#wheelbase-settings"><img src="docs/images/wheelbase-settings.png" width="360" alt="Wheelbase Settings tab with steering and force feedback controls"><br>Wheelbase Settings</a>
+    </td>
+    <td align="center">
+      <a href="https://katachinosekai.github.io/simagic-bridge/#gts-lighting"><img src="docs/images/gts-lighting.png" width="360" alt="GTS Lighting tab with the wheel diagram, RPM sliders, and redline colors"><br>GTS Lighting</a>
+    </td>
+  </tr>
+</table>
 
 [Wheelbase settings](COMMUNITY.md#wheelbase-settings)
 · [GTS lighting](COMMUNITY.md#gts-lighting)
