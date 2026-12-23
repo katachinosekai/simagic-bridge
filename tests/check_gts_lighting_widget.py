@@ -3,7 +3,7 @@
 from dataclasses import replace
 from threading import Event, get_ident
 from time import monotonic, sleep
-from types import SimpleNamespace
+from dataclasses import replace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -87,7 +87,7 @@ class GtsLightingWidgetTest(unittest.TestCase):
         self.assertIn("wheel access denied", self.widget.status.text())
 
     def test_rpm_mismatch_keeps_button_and_brightness_controls_available(self):
-        snapshot = SimpleNamespace(**{**vars(self.blue), "rpm_enrollment_mismatch": True})
+        snapshot = replace(self.blue, rpm_enrollment_mismatch=True)
         self.read.return_value = snapshot
         self.refresh()
         self.assertIn("RPM settings differ from the saved palette", self.widget.status.text())

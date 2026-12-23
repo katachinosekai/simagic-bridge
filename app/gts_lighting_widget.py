@@ -193,7 +193,7 @@ class GtsLightingWidget(QWidget):
 
     @property
     def _rpm_mismatch(self):
-        return getattr(self._snapshot, "rpm_enrollment_mismatch", False)
+        return self._snapshot is not None and self._snapshot.rpm_enrollment_mismatch
 
     @Slot()
     def _load_button(self):
@@ -416,7 +416,8 @@ class GtsLightingWidget(QWidget):
             )
         elif error == "The GTS lighting profile does not match the local enrollment":
             self.status.setText(
-                "The wheel’s lighting layout differs from the saved enrollment. Editing is disabled."
+                "The wheel’s lighting profile could not be verified against the saved enrollment. "
+                "Editing is disabled."
             )
         elif error:
             self.status.setText(f"Could not read the wheel lighting profile. {error}")
@@ -424,7 +425,8 @@ class GtsLightingWidget(QWidget):
             self.status.setText("The wheel profile supports color editing for Upper right (B4) only.")
         elif self._rpm_mismatch:
             self.status.setText(
-                "The wheel’s RPM settings differ from the saved palette. "
+                ("Lighting settings applied and verified on the wheel. " if self._applying else "")
+                + "The wheel’s RPM settings differ from the saved palette. "
                 "You can still edit button lighting and brightness."
             )
         elif self._applying:
