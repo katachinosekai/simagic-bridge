@@ -133,27 +133,15 @@ Manager or **Assetto Corsa FFB Probe Wheel** in another game's controls.
 
 ## Wheelbase settings
 
-**Wheelbase Settings** is for Alpha Ultimate. With the game and bridge
-stopped, use **Refresh** to read the device. Edit the desired values, choose
-**Apply changes**, and review the confirmation. Bridge backs up the old
-settings before writing and reads the base again to verify the changes.
+**Wheelbase Settings** was verified on Alpha Ultimate firmware v195
+(USB revision 0210). Stop the game and bridge, then select **Refresh**
+to read the wheelbase. After editing, select **Apply changes**. Bridge
+backs up the current settings and reads the wheelbase again to verify
+the change.
 
-Writes were verified on firmware v195 with USB revision 0210. Compatible
-firmware can expose the same editor with an **Unverified firmware** notice.
-Other layouts may show only basic settings with editing disabled. The
-firmware link opens SIMAGIC's download center.
-
-Supported adjustments include steering range and end stops, Max Torque,
-Smoothness, Feedback Frequency, and individual force effects. Center the
-wheel before changing steering angles. Max Torque is stored as a
-percentage. Its value in N·m is a nominal estimate. Wheelbase force
-feedback strength and game gain are separate settings. Persistence after
-power cycling has yet to be verified.
-
-**Save as…** keeps a local preset. **Load** stages its values for review
-before you apply them. **Restore from backup…** stages a backup that
-matches the wheelbase and firmware. Confirming the restore also backs up
-the current settings.
+Use **Restore from backup…** to review and apply a compatible backup.
+Bridge flags unverified firmware and disables editing when it cannot
+read a compatible settings report.
 
 ## GTS lighting
 

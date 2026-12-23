@@ -33,5 +33,3 @@ v195 and USB revision 0210. They reflect my personal setup.
 | Game damping | 100% |
 | Game friction | 100% |
 | Game inertia | 100% |
-
-[Wheelbase settings guide](../COMMUNITY.md#wheelbase-settings)
