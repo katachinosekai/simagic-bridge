@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+import fcntl
 from html import escape
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from setup_admin import DEVICE_PERMISSIONS_PACKAGE, DNF, supports_dnf
+from setup_admin import DEVICE_PERMISSIONS_PACKAGE, DNF, RULES, RULES_DIRECTORY, supports_dnf, udevadm_command
 
 
 TITLE = "Simagic Bridge Setup"
@@ -20,12 +21,15 @@ PKEXEC = "/usr/bin/pkexec"
 SYSTEM_PYTHON = "/usr/bin/python3"
 SYSTEM_SETUP_HELPER = Path("/usr/local/libexec/simagic-bridge-setup.py")
 RPM = Path("/usr/bin/rpm")
+CURL = "/usr/bin/curl"
+MAX_SETUP_SOURCE_BYTES = 64 * 1024
 DEPENDENCY_NAMES = {"pyside6": "PySide6", "evdev": "python-evdev", "bubblewrap": "bubblewrap"}
 PERMISSION_MESSAGES = {
     "wheel": (
         "Allow wheel access",
         "Add a udev rule giving the active local desktop session access to the "
-        "input and hidraw devices of supported physical SIMAGIC Alpha wheels.",
+        "input devices of supported physical SIMAGIC Alpha wheels. The rule also allows "
+        "all local users to access those wheels' hidraw devices.",
         "Reconnect the wheel after setup to apply the rule.",
     ),
     "uinput": (
@@ -42,7 +46,9 @@ DEVICE_RECONNECT = "Reconnect the wheel or restart to apply the new device permi
 class DesktopDialogs:
     def __init__(self):
         self.backends = []
-        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        self.qt_app = None
+        self.graphical_session = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        if self.graphical_session:
             for name in ("zenity", "kdialog"):
                 executable = shutil.which(name)
                 if executable:
@@ -69,10 +75,39 @@ class DesktopDialogs:
                 continue
             if result.returncode in (0, 1):
                 return result.returncode == 0
+        if self.graphical_session:
+            qt_result = self._display_qt(message, action)
+            if qt_result is not None:
+                return qt_result
         print(message, file=sys.stderr)
         if action:
-            print("Start Simagic Bridge in a desktop session with Zenity or KDialog to approve setup.", file=sys.stderr)
+            print("Start Simagic Bridge in a desktop session with Zenity, KDialog, or PySide6 to approve setup.",
+                  file=sys.stderr)
         return False
+
+    def _display_qt(self, message, action):
+        try:
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QApplication, QMessageBox
+        except ImportError:
+            return None
+        self.qt_app = QApplication.instance() or QApplication([sys.argv[0]])
+        box = QMessageBox()
+        box.setWindowTitle(TITLE)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(message)
+        if action is None:
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setStandardButtons(QMessageBox.StandardButton.Ok)
+            box.exec()
+            return True
+        box.setIcon(QMessageBox.Icon.Warning)
+        approve = box.addButton(action, QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return box.clickedButton() is approve
 
     def confirm(self, message, action):
         return self._display(message, action)
@@ -201,10 +236,62 @@ def permissions_package_source():
             return DEVICE_PERMISSIONS_PACKAGE
     except (OSError, subprocess.TimeoutExpired):
         pass
-    return permissions_release_url()
+    url = permissions_release_url()
+    if url:
+        try:
+            probe = subprocess.run(
+                [CURL, "--disable", "--head", "--fail", "--silent", "--location", "--max-redirs", "3",
+                 "--proto", "=https", "--proto-redir", "=https", "--max-time", "3", url],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4,
+            )
+            if probe.returncode == 0:
+                return url
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
 
 
-def run_setup(action, keys, dialogs):
+def in_container():
+    return bool(os.environ.get("container")) or any(Path(marker).exists() for marker in (
+        "/.flatpak-info", "/.dockerenv", "/run/.containerenv", "/run/.toolboxenv", "/run/.distroboxenv",
+    ))
+
+
+def valid_permission_keys(keys):
+    return (0 < len(keys) <= len(PERMISSION_MESSAGES)
+            and all(isinstance(key, str) and key in PERMISSION_MESSAGES for key in keys)
+            and len(set(keys)) == len(keys))
+
+
+def permissions_source_snapshot():
+    descriptor = os.open(APP_DIR / "setup_admin.py", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise OSError("The bundled setup helper must be a regular file.")
+        snapshot = source.read(MAX_SETUP_SOURCE_BYTES + 1)
+    if not snapshot or len(snapshot) > MAX_SETUP_SOURCE_BYTES:
+        raise OSError("The bundled setup helper is empty or too large.")
+    return snapshot
+
+
+@contextmanager
+def setup_input(snapshot):
+    if snapshot is None:
+        yield subprocess.DEVNULL
+        return
+    # Stage the complete snapshot before pkexec starts authenticating. The file
+    # has no pathname and the seals prevent changes while the prompt is open.
+    descriptor = os.memfd_create("simagic-bridge-setup", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    with os.fdopen(descriptor, "w+b") as source:
+        source.write(snapshot)
+        source.flush()
+        source.seek(0)
+        fcntl.fcntl(descriptor, fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        yield source
+
+
+def run_setup(action, keys, dialogs, *, snapshot=None):
     with setup_log() as log:
         log_path = log.name
         if action == "packages":
@@ -220,18 +307,23 @@ def run_setup(action, keys, dialogs):
                 return 127, log_path
             setup_command = [str(DNF), "--setopt=localpkg_gpgcheck=1", "--setopt=gpgcheck=1",
                              "--setopt=*.gpgcheck=1", "--assumeyes", "install", keys[0]]
-        elif action == "permissions" and trusted_setup_helper():
-            setup_command = [SYSTEM_PYTHON, "-I", "-S", str(SYSTEM_SETUP_HELPER), action, *keys]
+        elif action == "permissions" and valid_permission_keys(keys):
+            if snapshot is None and not trusted_setup_helper():
+                log.write(b"The system-installed setup helper is missing or has unsafe ownership or permissions.\n")
+                return 127, log_path
+            script = "-" if snapshot is not None else str(SYSTEM_SETUP_HELPER)
+            setup_command = [SYSTEM_PYTHON, "-I", "-S", script, action, *keys]
         else:
-            log.write(b"The system-installed setup helper is missing or has unsafe ownership or permissions.\n")
+            log.write(b"Invalid system setup action or selection.\n")
             return 127, log_path
         command = [PKEXEC, "--disable-internal-agent", *setup_command]
         with dialogs.progress(log_path) as update:
             try:
-                with subprocess.Popen(
-                    command, cwd="/", stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                ) as process:
+                with (
+                    setup_input(snapshot) as source,
+                    subprocess.Popen(command, cwd="/", stdin=source, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT) as process,
+                ):
                     for chunk in iter(lambda: process.stdout.readline(4096), b""):
                         log.write(chunk)
                         log.flush()
@@ -243,22 +335,37 @@ def run_setup(action, keys, dialogs):
 
 
 def request_setup(dialogs, action, keys, message, label, success):
+    keys = tuple(keys)
+    options = {}
     program = DNF if action in ("packages", "permissions-rpm") else SYSTEM_PYTHON
-    if not all(os.access(path, os.X_OK) for path in (PKEXEC, program)):
-        dialogs.inform(f"{message}\n\nSystem setup is unavailable. See the README for manual setup.")
+    if not os.access(PKEXEC, os.X_OK):
+        dialogs.inform(f"{message}\n\nPolkit (pkexec) is unavailable. See the README for manual setup.")
         return False
-    if action == "permissions" and not trusted_setup_helper():
-        dialogs.inform(
-            f"{message}\n\nA signed device permissions package is unavailable. "
-            "See the README for manual device setup."
-        )
+    if not os.access(program, os.X_OK):
+        dialogs.inform(f"{message}\n\n{program} is unavailable. See the README for manual setup.")
         return False
+    if action == "permissions":
+        if not valid_permission_keys(keys):
+            dialogs.inform("Invalid device permissions selection. See the README for manual setup.")
+            return False
+        if udevadm_command() is None:
+            dialogs.inform(f"{message}\n\nudevadm is unavailable. See the README for manual device setup.")
+            return False
+        if not trusted_setup_helper():
+            try:
+                options["snapshot"] = permissions_source_snapshot()
+            except OSError as error:
+                dialogs.inform(f"Could not read the bundled setup helper. See the README for manual setup.\n\n{error}")
+                return False
+        files = "\n".join(str(RULES_DIRECTORY / RULES[key][0]) for key in keys)
+        message = (f"{message}\n\nThis action installs the following rules and reloads udev rules.\n"
+                   f"{files}\n\nPolkit may identify the setup helper as {SYSTEM_PYTHON}.")
     if not dialogs.confirm(f"{message}\n\n{AUTHORIZATION_TEXT}", label):
         return False
 
     while True:
         try:
-            result, log_path = run_setup(action, keys, dialogs)
+            result, log_path = run_setup(action, keys, dialogs, **options)
         except OSError as error:
             dialogs.inform(f"Could not open the setup log. No system setup was started.\n\n{error}")
             return False
@@ -284,6 +391,13 @@ def dependency_summary(status):
 
 
 def setup_device_access(permissions, dialogs):
+    if not valid_permission_keys(permissions):
+        dialogs.inform("Invalid device permissions selection. See the README for manual setup.")
+        return
+    if in_container():
+        dialogs.inform("Set up device permissions from the Linux host desktop. "
+                       "See the README for manual device setup.")
+        return
     if permissions_package_installed():
         dialogs.inform(f"The device permissions package is already installed. {DEVICE_RECONNECT}")
         return

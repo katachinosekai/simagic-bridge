@@ -2,16 +2,18 @@
 
 from collections import namedtuple
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import fcntl
 import io
 import os
 from pathlib import Path
+import platform
 import stat
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import setup_bootstrap as setup
 
@@ -44,6 +46,8 @@ class SetupBootstrapChecks(unittest.TestCase):
         accessible.start()
         self.addCleanup(accessible.stop)
         self.enterContext(patch.object(setup, "supports_dnf", return_value=False))
+        self.enterContext(patch.object(setup, "in_container", return_value=False))
+        self.enterContext(patch.object(setup, "udevadm_command", return_value=Path("/usr/bin/udevadm")))
 
     def test_check_setup_lists_issues_without_launching_or_prompting(self):
         status = Status(("pyside6",), ("wheel",), ("Reconnect your wheel.",))
@@ -202,7 +206,7 @@ class SetupBootstrapChecks(unittest.TestCase):
     def test_missing_desktop_never_grants_consent(self):
         with patch.dict(os.environ, clear=True), redirect_stderr(io.StringIO()) as output:
             self.assertFalse(setup.DesktopDialogs().confirm("Install packages?", "Install requirements"))
-        self.assertIn("Zenity or KDialog", output.getvalue())
+        self.assertIn("Zenity, KDialog, or PySide6", output.getvalue())
 
     def test_unavailable_zenity_falls_back_to_kdialog(self):
         dialogs = setup.DesktopDialogs()
@@ -213,6 +217,15 @@ class SetupBootstrapChecks(unittest.TestCase):
         self.assertEqual(command[0], "/fake/kdialog")
         self.assertIn("<p>Need &lt;resources&gt;</p>", command)
         self.assertIn("Install requirements", command)
+
+    def test_graphical_session_without_external_dialog_programs_uses_qt(self):
+        with (
+            patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True),
+            patch.object(setup.shutil, "which", return_value=None),
+            patch.object(setup.DesktopDialogs, "_display_qt", return_value=False) as display,
+        ):
+            self.assertFalse(setup.DesktopDialogs().confirm("Allow?", "Allow"))
+        display.assert_called_once_with("Allow?", "Allow")
 
     def test_setup_streams_helper_output_into_private_log_without_a_shell(self):
         dialogs = FakeDialogs()
@@ -254,6 +267,54 @@ class SetupBootstrapChecks(unittest.TestCase):
             cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
 
+    def test_bundled_permissions_run_through_sealed_stdin(self):
+        snapshot = b"# approved helper source\n"
+        popen = MagicMock()
+        process = popen.return_value.__enter__.return_value
+        process.stdout = io.BytesIO()
+        process.wait.return_value = 0
+
+        def check_stdin(command, *, cwd, stdin, stdout, stderr):
+            self.assertEqual(command, [setup.PKEXEC, "--disable-internal-agent", setup.SYSTEM_PYTHON,
+                                       "-I", "-S", "-", "permissions", "uinput"])
+            self.assertEqual(cwd, "/")
+            self.assertEqual(stdout, subprocess.PIPE)
+            self.assertEqual(stderr, subprocess.STDOUT)
+            self.assertEqual(stdin.read(), snapshot)
+            self.assertEqual(fcntl.fcntl(stdin, fcntl.F_GET_SEALS),
+                             fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+            return popen.return_value
+
+        popen.side_effect = check_stdin
+        with (
+            tempfile.TemporaryDirectory() as state,
+            patch.dict(os.environ, {"XDG_STATE_HOME": state}),
+            patch.object(setup.subprocess, "Popen", popen),
+        ):
+            self.assertEqual(setup.run_setup("permissions", ("uinput",), FakeDialogs(), snapshot=snapshot)[0], 0)
+        popen.assert_called_once()
+
+    def test_bundled_helper_runs_as_isolated_python_from_stdin(self):
+        with setup.setup_input(setup.permissions_source_snapshot()) as source:
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", "-", "permissions", "invalid"], cwd="/", stdin=source,
+                capture_output=True, text=True, timeout=5,
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("permissions [wheel uinput]", result.stderr)
+
+    def test_invalid_permission_keys_never_elevate(self):
+        with (
+            tempfile.TemporaryDirectory() as state,
+            patch.dict(os.environ, {"XDG_STATE_HOME": state}),
+            patch.object(setup, "trusted_setup_helper", return_value=True),
+            patch.object(setup.subprocess, "Popen") as popen,
+        ):
+            for keys in ((), ("wheel", "wheel"), ("pyside6",), ("--help",)):
+                with self.subTest(keys=keys):
+                    self.assertEqual(setup.run_setup("permissions", keys, FakeDialogs(), snapshot=b"x")[0], 127)
+            popen.assert_not_called()
+
     def test_permissions_package_install_enforces_signatures_and_rejects_other_assets(self):
         source = "https://github.com/example/project/releases/download/v1.2.3/simagic-bridge-device-permissions.noarch.rpm"
         with (
@@ -276,16 +337,85 @@ class SetupBootstrapChecks(unittest.TestCase):
             cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
 
-    def test_missing_helper_never_requests_permission_setup(self):
+    def test_missing_bundled_helper_never_requests_permission_setup(self):
         dialogs = FakeDialogs()
         with (
             patch.object(setup, "trusted_setup_helper", return_value=False),
+            patch.object(setup, "permissions_source_snapshot", side_effect=FileNotFoundError("missing")),
             patch.object(setup, "run_setup") as run,
         ):
             self.assertFalse(setup.request_setup(dialogs, "permissions", ("wheel",), "Allow?", "Allow", "Done."))
         self.assertFalse(dialogs.questions)
-        self.assertIn("signed device permissions package is unavailable", dialogs.information[0])
+        self.assertIn("Could not read the bundled setup helper", dialogs.information[0])
         run.assert_not_called()
+
+    def test_host_permissions_path_works_without_an_allowlisted_distribution(self):
+        from setup_admin import supports_dnf
+
+        for distribution in ("cachyos", "bazzite", "linuxmint"):
+            dialogs = FakeDialogs(True)
+            with (
+                self.subTest(distribution=distribution),
+                patch.object(platform, "freedesktop_os_release", return_value={"ID": distribution}),
+                patch.object(setup, "supports_dnf", wraps=supports_dnf),
+                patch.object(setup, "trusted_setup_helper", return_value=False),
+                patch.object(setup, "permissions_source_snapshot", return_value=b"source"),
+                patch.object(setup, "run_setup", return_value=(0, "/tmp/setup log")) as run,
+            ):
+                setup.setup_device_access(("wheel",), dialogs)
+            run.assert_called_once_with("permissions", ("wheel",), dialogs, snapshot=b"source")
+            message, _ = dialogs.questions[0]
+            self.assertIn("/etc/udev/rules.d/72-simagic-bridge-alpha.rules", message)
+            self.assertNotIn("72-simagic-bridge-uinput.rules", message)
+            self.assertIn("administrator approval", message)
+
+    def test_local_fallback_cancellation_and_retries_use_only_the_approved_snapshot(self):
+        for first_answer in (False, True):
+            dialogs = FakeDialogs(first_answer, True)
+            with (
+                self.subTest(confirmed=first_answer),
+                patch.object(setup, "trusted_setup_helper", return_value=False),
+                patch.object(setup, "permissions_source_snapshot", return_value=b"source") as snapshot,
+                patch.object(setup, "run_setup", side_effect=((1, "/tmp/one"), (0, "/tmp/two"))) as run,
+            ):
+                setup.setup_device_access(("wheel", "uinput"), dialogs)
+            snapshot.assert_called_once_with()
+            self.assertEqual(run.call_count, 2 if first_answer else 0)
+            for call in run.call_args_list:
+                self.assertIs(call.kwargs["snapshot"], snapshot.return_value)
+
+    def test_missing_capabilities_and_containers_do_not_prompt_or_elevate(self):
+        for cases, message in (({"in_container": True}, "host desktop"),
+                               ({"udevadm_command": None}, "udevadm is unavailable"),
+                               ({"access": False}, "Polkit (pkexec) is unavailable")):
+            dialogs = FakeDialogs()
+            with self.subTest(message=message), patch.object(setup, "run_setup") as run:
+                for name, value in cases.items():
+                    obj = setup.os if name == "access" else setup
+                    with patch.object(obj, name, return_value=value):
+                        setup.setup_device_access(("wheel",), dialogs)
+                run.assert_not_called()
+            self.assertFalse(dialogs.questions)
+            self.assertIn(message, dialogs.information[0])
+
+    def test_signed_permissions_source_prefers_cached_repository_and_checks_release_asset(self):
+        source = "https://github.com/example/project/releases/download/v1.2.3/permissions.noarch.rpm"
+        repo = Mock(returncode=0, stdout=setup.DEVICE_PERMISSIONS_PACKAGE + "\n")
+        unavailable = Mock(returncode=1)
+        for results, expected in (((repo,), setup.DEVICE_PERMISSIONS_PACKAGE),
+                                  ((unavailable, Mock(returncode=0)), source),
+                                  ((unavailable, Mock(returncode=22)), None)):
+            with (
+                self.subTest(expected=expected),
+                patch.object(setup, "supports_dnf", return_value=True),
+                patch.object(setup, "permissions_release_url", return_value=source),
+                patch.object(setup.subprocess, "run", side_effect=results) as run,
+            ):
+                self.assertEqual(setup.permissions_package_source(), expected)
+                self.assertEqual(run.call_count, len(results))
+                if len(results) == 2:
+                    self.assertIn("--head", run.call_args.args[0])
+                    self.assertEqual(run.call_args.args[0][-1], source)
 
     def test_system_helper_and_every_parent_need_root_controlled_paths(self):
         helper = setup.SYSTEM_SETUP_HELPER
