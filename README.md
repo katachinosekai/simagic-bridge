@@ -1,11 +1,13 @@
 # Simagic Bridge
 
-Simagic Bridge is a userspace force-feedback bridge for SIMAGIC Alpha
-wheelbases on Linux. It presents a virtual steering wheel to Steam games
-and relays force feedback to the physical wheel.
+Simagic Bridge lets you use a SIMAGIC Alpha wheelbase with force feedback in
+Linux racing games. It reads steering and button inputs from the physical
+wheel, presents them to the game as a virtual wheel, and sends the game's
+force-feedback commands back to the wheelbase.
 
-It was built to run on [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org/en/secureboot#the-eac-kernel)
-using the kernel's built-in input interfaces.
+The bridge runs in userspace through Linux's built-in input interfaces. It
+was built for [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org/en/secureboot#the-eac-kernel),
+which only loads kernel drivers signed by Nobara.
 
 **[Download for Linux x86-64](https://github.com/katachinosekai/simagic-bridge/releases/latest/download/simagic-bridge-linux-x86_64.tar.gz)**
 · [Setup guide](COMMUNITY.md)
@@ -19,6 +21,13 @@ using the kernel's built-in input interfaces.
 - **Alpha and Alpha Mini** — Detected by the wheel check. The app offers a
   [compatibility trial](COMMUNITY.md#try-force-feedback) when the wheel's
   USB output layout matches.
+
+## Games tested
+
+- **Assetto Corsa** — Steering force feedback and damping tested in a live
+  Practice session on Nobara's EAC kernel.
+- **DiRT Rally 2.0** — Steam launch and steering force feedback verified
+  during a driven stage.
 
 ## Quick start
 
