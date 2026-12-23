@@ -79,6 +79,8 @@ tested the bridge on a real SIMAGIC wheel.
 - [simagic-ff](https://github.com/JacKeTUs/simagic-ff) documents the SIMAGIC
   HID force-feedback commands and wheelbase settings used as references
   during development.
+- [HID Center](https://github.com/mdias/hid-center) provided a reference for
+  comparing Alpha Evo wheelbase settings and GTC lighting protocols.
 - [moza-rev](https://github.com/francisdb/moza-rev) provided a reference for
   cross-checking the Assetto Corsa UDP telemetry packet layout.
 - [Kunos Simulazioni's Assetto Corsa telemetry specification](https://docs.google.com/document/d/1KfkZiIluXZ6mMhLWfDX1qAGbvhGRC3ZUzjVIt5FQpp4/pub)
