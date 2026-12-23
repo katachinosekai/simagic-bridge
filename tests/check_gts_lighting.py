@@ -330,6 +330,33 @@ class LightingTest(unittest.TestCase):
         self.profile[:] = self.interrupted_target
         self.assertFalse(lighting.read_lighting().rpm_redline_enabled)
 
+    def test_button_and_brightness_edits_preserve_a_changed_live_rpm_palette(self):
+        self.enroll_test_buttons()
+        active, inactive = self.palette_capture()
+        enrolled = lighting.enroll_rpm_palette(active, inactive)
+        new_palette = replace(self.palette, normal=(7,) + self.palette.normal[1:])
+        self.profile[81:171] = render_matrix(new_palette, enrolled.rpm_thresholds)
+        baseline = bytes(self.profile)
+        snapshot = lighting.read_lighting()
+        self.assertTrue(snapshot.rpm_enrollment_mismatch)
+        self.assertIsNone(snapshot.rpm_colors)
+        with self.assertRaisesRegex(ValueError, "RPM thresholds"):
+            lighting.apply_lighting(snapshot, rpm_thresholds=enrolled.rpm_thresholds)
+        with self.assertRaisesRegex(ValueError, "RPM colors"):
+            lighting.apply_lighting(snapshot, rpm_colors=new_palette.normal)
+        self.assertEqual(self.writes, [])
+
+        updated = lighting.apply_lighting(
+            snapshot, buttons={"B1": lighting.ButtonLighting("Green", "ABS")}, brightness=40,
+        )
+        expected = bytearray(baseline)
+        expected[51], expected[231], expected[234] = 0x41, 40, 40
+        self.assertEqual(self.profile, expected)
+        self.assertTrue(updated.rpm_enrollment_mismatch)
+        self.assertEqual(lighting.read_lighting(), updated)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            lighting._snapshot(RAW_FD, updated._profile, bytes(expected), lighting._enrolled_signature())
+
     def test_masked_palette_edits_persist_without_writing_identical_hardware(self):
         active, inactive = self.palette_capture()
         snapshot = lighting.enroll_rpm_palette(active, inactive)

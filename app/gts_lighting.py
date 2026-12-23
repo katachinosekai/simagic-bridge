@@ -85,6 +85,7 @@ class LightingSnapshot:
     rpm_redline_colors: tuple[int, ...] | None = None
     rpm_redline_enabled: bool | None = None
     buttons: tuple[ButtonLighting, ...] | None = None
+    rpm_enrollment_mismatch: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,12 +103,20 @@ class _PaletteEnrollment:
     states: tuple[_PaletteState, ...]
     all_buttons: bool = False
 
+    def find_state(self, report: bytes) -> _PaletteState | None:
+        if self.digest != _palette_signature(report, all_buttons=self.all_buttons):
+            raise ValueError("The GTS lighting profile does not match the local enrollment")
+        settings = _rpm_settings(report)
+        for state in self.states:
+            if state.report_settings() == settings:
+                return state
+        return None
+
     def match(self, report: bytes) -> _PaletteState:
-        if self.digest == _palette_signature(report, all_buttons=self.all_buttons):
-            for state in self.states:
-                if state.report_settings() == _rpm_settings(report):
-                    return state
-        raise ValueError("The GTS lighting profile does not match the local enrollment")
+        state = self.find_state(report)
+        if state is None:
+            raise ValueError("The GTS lighting profile does not match the local enrollment")
+        return state
 
 
 def enrollment_path() -> Path:
@@ -365,10 +374,20 @@ def _uses_all_buttons(signature: str | _PaletteEnrollment) -> bool:
 
 def _snapshot(
     fd: int, profile: WheelProfile, report: bytes, signature: str | _PaletteEnrollment,
+    *, allow_changed_rpm: bool = False,
 ) -> LightingSnapshot:
     palette = None
+    rpm_enrollment_mismatch = False
     if isinstance(signature, _PaletteEnrollment):
-        palette = signature.match(report).palette
+        # Two states may mean an interrupted write. Require a complete saved
+        # state before allowing any further edits in that case.
+        if allow_changed_rpm and len(signature.states) == 1:
+            state = signature.find_state(report)
+        else:
+            state = signature.match(report)
+        rpm_enrollment_mismatch = state is None
+        if state is not None:
+            palette = state.palette
         extended = True
     else:
         all_buttons = _uses_all_buttons(signature)
@@ -397,6 +416,7 @@ def _snapshot(
         rpm_redline_colors=palette.redline if palette else None,
         rpm_redline_enabled=palette.enabled if palette else None,
         buttons=buttons,
+        rpm_enrollment_mismatch=rpm_enrollment_mismatch,
     )
 
 
@@ -407,7 +427,7 @@ def read_lighting() -> LightingSnapshot:
         with _device(profile) as fd:
             _verify_firmware(fd, profile)
             report = _get_stable_profile(fd, profile)
-            return _snapshot(fd, profile, report, signature)
+            return _snapshot(fd, profile, report, signature, allow_changed_rpm=True)
 
 
 def enroll_rpm_palette(active: bytes, inactive: bytes) -> LightingSnapshot:
@@ -523,6 +543,8 @@ def apply_lighting(
     )
     if snapshot.rpm_colors is None and any(value is not None for _, value, _ in palette_fields):
         raise ValueError("Enroll both GTS RPM palettes before editing RPM colors or redline")
+    if snapshot.rpm_enrollment_mismatch and rpm_thresholds is not None:
+        raise ValueError("Read an enrolled GTS RPM palette before editing RPM thresholds")
     thresholds = snapshot.rpm_thresholds if rpm_thresholds is None else rpm_thresholds
     if rpm_thresholds is not None or rpm_redline_threshold is not None:
         validate_rpm_thresholds(snapshot, thresholds, redline=rpm_redline_threshold)
@@ -552,7 +574,7 @@ def apply_lighting(
             if report != snapshot._report:
                 raise ValueError(stale)
             signature = _enrolled_signature()
-            current = _snapshot(fd, profile, report, signature)
+            current = _snapshot(fd, profile, report, signature, allow_changed_rpm=True)
             if current != snapshot:
                 raise ValueError(stale)
             if not will_write:
@@ -594,7 +616,7 @@ def apply_lighting(
                     _check_simpro_closed()
                     signature = _upgrade_enrollment(signature, report)
                 expected = bytes(updated)
-                result = _snapshot(fd, profile, expected, pending or signature)
+                result = _snapshot(fd, profile, expected, pending or signature, allow_changed_rpm=True)
                 if pending is not None:
                     _check_simpro_closed()
                     if migrate_buttons and signature != _enrolled_signature():
