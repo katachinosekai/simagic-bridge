@@ -90,6 +90,7 @@ class WheelbaseSettings:
     _firmware_number: int
     wheel_channel: int | None = None
     writable: bool = True
+    verified_firmware: bool = True
 
 
 def _current_profile() -> WheelProfile:
@@ -112,9 +113,12 @@ def _require_same_device(fd, profile):
         raise ValueError("The selected wheelbase changed. Read wheelbase settings again")
 
 
+def _matches_settings_layout(profile):
+    return profile.verified and profile.output_matches and profile.usb_revision == "0210"
+
+
 def _supports_writes(profile, firmware):
-    return (profile.verified and profile.output_matches
-            and (profile.usb_revision, firmware) == ("0210", 18195))
+    return _matches_settings_layout(profile) and firmware == 18195
 
 
 @contextmanager
@@ -146,12 +150,7 @@ def _read_status(fd):
     return status
 
 
-def _snapshot(profile, status):
-    firmware = unpack_from("<H", status, _FIRMWARE_OFFSET)[0]
-    if firmware in (0, 0xFFFF) or firmware % 1000 == 0:
-        raise ValueError("Alpha Ultimate reported an invalid firmware version")
-    writable = _supports_writes(profile, firmware)
-    field_names = _FIELDS if writable else _LEGACY_FIELDS
+def _decode_settings(status, field_names):
     values = {}
     for name in field_names:
         offset, fmt = _FIELDS[name]
@@ -161,10 +160,28 @@ def _snapshot(profile, status):
         except ValueError as error:
             raise ValueError(f"The wheelbase reported unsupported values. {error}") from error
         values[name] = value
+    return values
+
+
+def _snapshot(profile, status):
+    firmware = unpack_from("<H", status, _FIRMWARE_OFFSET)[0]
+    if firmware in (0, 0xFFFF) or firmware % 1000 == 0:
+        raise ValueError("Alpha Ultimate reported an invalid firmware version")
+    writable = _matches_settings_layout(profile)
+    verified = _supports_writes(profile, firmware)
+    if writable and not verified:
+        try:
+            values = _decode_settings(status, _FIELDS)
+        except ValueError:
+            writable = False
+            values = _decode_settings(status, _LEGACY_FIELDS)
+    else:
+        values = _decode_settings(status, _FIELDS if writable else _LEGACY_FIELDS)
     wheel_channel = status[_WHEEL_CHANNEL_OFFSET] if writable else None
     # The upstream fw_version attribute uses the last three decimal digits.
     return WheelbaseSettings(profile.model, f"v{firmware % 1000}", values, profile, firmware,
-                             wheel_channel=wheel_channel, writable=writable)
+                             wheel_channel=wheel_channel, writable=writable,
+                             verified_firmware=verified)
 
 
 def read_settings() -> WheelbaseSettings:
@@ -221,6 +238,8 @@ def _readback(fd, profile, expected):
 
 
 def apply_settings(snapshot: WheelbaseSettings, changes: dict[str, int]) -> WheelbaseSettings:
+    from wheelbase_backups import backup_label, save_backup
+
     changes = dict(changes)
     for name, value in changes.items():
         _validate(name, value)
@@ -234,7 +253,7 @@ def apply_settings(snapshot: WheelbaseSettings, changes: dict[str, int]) -> Whee
             current = _snapshot(profile, status)
             _require_same_device(fd, profile)
             if not current.writable and any(current.values.get(name) != value for name, value in changes.items()):
-                raise ValueError("This Alpha Ultimate firmware is supported for readback only")
+                raise ValueError("This Alpha Ultimate settings report is supported for readback only")
             if (current._firmware_number != snapshot._firmware_number or current.values != snapshot.values
                     or current.writable != snapshot.writable):
                 raise ValueError("Wheelbase settings changed. Read wheelbase settings again")
@@ -252,6 +271,15 @@ def apply_settings(snapshot: WheelbaseSettings, changes: dict[str, int]) -> Whee
             changing_travel = "max_angle" in changes or "angle_lock" in changes
             if changing_travel:
                 _check_rotation(profile, old_angle, lock)
+            try:
+                backup = save_backup(current)
+            except (OSError, ValueError) as error:
+                raise OSError(f"Backup failed. The apply was canceled. {error}") from error
+            fresh_status = _read_status(fd)
+            _require_same_device(fd, profile)
+            if any(fresh_status[region] != status[region] for region in _VERIFIED_STATUS_RANGES):
+                raise ValueError("Wheelbase settings changed while saving the backup. Refresh before applying")
+            status = fresh_status
             # Lower the existing lock first when it would exceed the new maximum.
             # Otherwise the maximum can go first, including when raising both.
             groups = (2, 1, 4) if angle < old_lock else (1, 2, 4)
@@ -274,5 +302,6 @@ def apply_settings(snapshot: WheelbaseSettings, changes: dict[str, int]) -> Whee
                     confirmed = True
             except (OSError, ValueError) as error:
                 prefix = "Some changes were confirmed before the operation stopped. " if confirmed else ""
-                raise OSError(f"{prefix}{error}. Read the wheelbase again before retrying") from error
+                raise OSError(f"{prefix}{error}. Before-change backup: {backup_label(backup)}. "
+                              "Refresh to read the current settings before retrying") from error
             return _snapshot(profile, status)

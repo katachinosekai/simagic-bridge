@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 import wheelbase_presets
 import wheelbase_settings
+import wheelbase_backups
 from setting_help import InfoButton, add_help_row
 
 
@@ -97,6 +98,10 @@ class WheelbaseWidget(QWidget):
         device_layout.addRow("Model", self.model)
         device_layout.addRow("Firmware version", self.firmware)
         device_layout.addRow("Wheel channel", self.channel)
+        self.unverified_notice = QLabel(
+            "Unverified firmware. Review changes carefully before applying.", wordWrap=True,
+        )
+        device_layout.addRow(self.unverified_notice)
         firmware_link = QLabel(f'<a href="{FIRMWARE_DOWNLOAD_URL}">Official SIMAGIC firmware downloads</a>')
         firmware_link.setOpenExternalLinks(True)
         firmware_link.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse |
@@ -153,10 +158,19 @@ class WheelbaseWidget(QWidget):
         self.refresh_button.clicked.connect(self.refresh)
         self.apply_button = QPushButton("&Apply changes")
         self.apply_button.clicked.connect(self._apply)
+        self.restore_button = QPushButton("Restore from &backup…")
+        self.restore_button.clicked.connect(self._restore_backup)
         actions = QHBoxLayout()
+        actions.addWidget(self.restore_button)
+        actions.addWidget(InfoButton("Wheelbase backups",
+                                     "A backup is saved before each write, including when restoring a backup."))
         actions.addStretch()
         actions.addWidget(self.refresh_button)
         actions.addWidget(self.apply_button)
+        layout.addWidget(QLabel(
+            "Your settings are backed up before changes are applied, so you can restore them if needed.",
+            wordWrap=True,
+        ))
         layout.addLayout(actions)
 
         self.unavailable_note = QLabel("Wheelbase settings are paused while the bridge or wheel check is running.")
@@ -188,6 +202,7 @@ class WheelbaseWidget(QWidget):
         self.unavailable_note.setVisible(not self._available and not self.busy)
         self.refresh_button.setEnabled(available)
         self.apply_button.setEnabled(writable and bool(self._changes()))
+        self.restore_button.setEnabled(writable)
         has_presets = self.preset.count() > 0
         self.preset.setEnabled(writable and has_presets)
         self.load_preset.setEnabled(writable and has_presets)
@@ -200,6 +215,10 @@ class WheelbaseWidget(QWidget):
         self._snapshot = snapshot
         self.model.setText(snapshot.model if snapshot else "—")
         self.firmware.setText((snapshot.firmware or "Unavailable") if snapshot else "—")
+        self.unverified_notice.setVisible(
+            snapshot is not None and getattr(snapshot, "writable", True)
+            and not getattr(snapshot, "verified_firmware", True)
+        )
         channel = getattr(snapshot, "wheel_channel", None)
         self.channel.setText(str(channel) if channel is not None else "—")
         for key, field in self.inputs.items():
@@ -315,22 +334,55 @@ class WheelbaseWidget(QWidget):
     def _apply(self):
         if not self.apply_button.isEnabled():
             return
-        changes = self._changes()
+        self._confirm_apply(self._changes(), restoring=False)
+
+    @Slot()
+    def _restore_backup(self):
+        if not self.restore_button.isEnabled():
+            return
+        snapshot = self._snapshot
+        try:
+            names = wheelbase_backups.list_backups(snapshot)
+            if not names:
+                self.status.setText("No saved backups match this wheelbase and firmware.")
+                return
+            choices = {wheelbase_backups.backup_label(name): name for name in names}
+            choice, accepted = QInputDialog.getItem(self, "Restore wheelbase settings",
+                                                    "Select a backup", list(choices), editable=False)
+            if not accepted or not self.restore_button.isEnabled() or self._snapshot is not snapshot:
+                return
+            values = wheelbase_backups.load_backup(snapshot, choices[choice])
+        except (OSError, ValueError) as error:
+            self.status.setText(f"Could not load the wheelbase backup. {error}")
+            return
+        changes = {key: value for key, value in values.items() if snapshot.values[key] != value}
+        if not changes:
+            self.status.setText("This backup matches the current wheelbase settings.")
+            return
+        self._confirm_apply(changes, restoring=True)
+
+    def _confirm_apply(self, changes, *, restoring):
         snapshot = self._snapshot
         lines = []
         for key, value in changes.items():
             label = wheelbase_settings.SETTINGS[key][0]
             old_value = snapshot.values[key]
-            lines.append(f"{label}\n{old_value}{_setting_suffix(key, old_value)} → "
+            lines.append(f"{label} — {old_value}{_setting_suffix(key, old_value)} → "
                          f"{value}{_setting_suffix(key, value)}")
-        summary = "\n\n".join(lines)
+        summary = "\n".join(lines)
+        title = "Restore wheelbase settings" if restoring else "Apply wheelbase settings"
+        action = "Restore these values on" if restoring else "Apply these changes to"
+        allowed = self.restore_button if restoring else self.apply_button
+        firmware_notice = ""
+        if not getattr(snapshot, "verified_firmware", True):
+            firmware_notice = f"Unverified firmware {snapshot.firmware}.\n\n"
         choice = QMessageBox.question(
-            self, "Apply wheelbase settings",
-            f"Keep hands clear of the wheel. Apply these changes to {snapshot.model}?\n\n{summary}",
+            self, title,
+            f"{firmware_notice}Keep hands clear of the wheel. {action} {snapshot.model}?\n\n{summary}",
             QMessageBox.StandardButton.Apply | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
-        if choice == QMessageBox.StandardButton.Apply and self.apply_button.isEnabled():
+        if choice == QMessageBox.StandardButton.Apply and allowed.isEnabled() and self._snapshot is snapshot:
             self._start(partial(wheelbase_settings.apply_settings, snapshot, changes), applying=True)
 
     def _start(self, action, *, applying):
@@ -351,9 +403,9 @@ class WheelbaseWidget(QWidget):
         elif error:
             self._read_status = f"Could not read wheelbase settings. {error}"
         elif self._applying:
-            self._read_status = "Settings applied and verified on the wheelbase."
+            self._read_status = "Settings applied and verified. The before-change backup was saved."
         elif not getattr(snapshot, "writable", True):
-            self._read_status = "Settings read. Write support is unavailable for this firmware."
+            self._read_status = "Basic settings read. Editing requires a matching USB layout and valid settings report."
         else:
             self._read_status = "Settings read from the wheelbase."
         self.status.setText(self._read_status)

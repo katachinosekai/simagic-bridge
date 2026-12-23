@@ -13,6 +13,7 @@ from unittest.mock import patch
 from alpha_profile import DESCRIPTOR_SHA256, HID_USB_ALPHA, WheelProfile
 from bridge_state import reserve_bridge
 import wheelbase_settings as settings
+import wheelbase_backups as backups
 
 
 PROFILE = WheelProfile(
@@ -28,7 +29,8 @@ class WheelbaseSettingsTest(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         runtime = stack.enter_context(tempfile.TemporaryDirectory())
-        stack.enter_context(patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}))
+        config = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "XDG_CONFIG_HOME": config}))
         self.profile = stack.enter_context(patch.object(settings, "select_wheel", return_value=PROFILE))
         # Mock only device calls so bridge_state can use the real runtime lock.
         device_os = SimpleNamespace(**vars(os))
@@ -109,11 +111,40 @@ class WheelbaseSettingsTest(unittest.TestCase):
 
     def test_apply_writes_one_report_preserving_unrelated_fields(self):
         initial = settings.read_settings()
-        snapshot = settings.apply_settings(initial, {"ff_strength": -35, "mechanical_damper": 42})
+
+        def verify_backup_before_write(fd, request, data, mutate=None):
+            if request == settings._HIDIOCSFEATURE_64:
+                name, = backups.list_backups(initial)
+                self.assertEqual(backups.load_backup(initial, name), initial.values)
+            return self.feature_report(fd, request, data, mutate)
+
+        with patch.object(settings, "ioctl", side_effect=verify_backup_before_write):
+            snapshot = settings.apply_settings(initial, {"ff_strength": -35, "mechanical_damper": 42})
         self.assertEqual(snapshot.values, initial.values | {"ff_strength": -35, "mechanical_damper": 42})
         packet = bytes.fromhex("80018403ddff0319002a000a64646464") + bytes(48)
         self.assertEqual(self.writes, [packet])
         self.assertEqual(self.open.call_args.args[1] & os.O_ACCMODE, os.O_RDWR)
+
+    def test_backup_failure_prevents_device_writes(self):
+        initial = settings.read_settings()
+        with (patch.object(backups, "save_backup", side_effect=OSError("disk full")),
+              self.assertRaisesRegex(OSError, "Backup failed.*disk full")):
+            settings.apply_settings(initial, {"mechanical_damper": 42})
+        self.assertEqual(self.writes, [])
+
+    def test_settings_change_while_backup_is_saving_prevents_device_writes(self):
+        initial = settings.read_settings()
+        save = backups.save_backup
+
+        def save_then_change_setting(snapshot):
+            name = save(snapshot)
+            self.status[6] = 4
+            return name
+
+        with (patch.object(backups, "save_backup", side_effect=save_then_change_setting),
+              self.assertRaisesRegex(ValueError, "changed while saving the backup")):
+            settings.apply_settings(initial, {"mechanical_damper": 42})
+        self.assertEqual(self.writes, [])
 
     def test_nondefault_smoothness_allows_writes_and_is_preserved(self):
         self.status[6] = 2
@@ -157,8 +188,25 @@ class WheelbaseSettingsTest(unittest.TestCase):
             bytes.fromhex("8001 8403 6400 02190020000a 64646464") + bytes(48),
             bytes.fromhex("8002 8403 090801b2005f") + bytes(54),
         ])
-        self.assertEqual(settings.apply_settings(changed, {key: initial.values[key] for key in changes}), initial)
+        name, = backups.list_backups(changed)
+        self.assertEqual(settings.apply_settings(changed, backups.load_backup(changed, name)), initial)
+        redo, original = backups.list_backups(initial)
+        self.assertEqual(backups.load_backup(initial, redo), changed.values)
+        self.assertEqual(backups.load_backup(initial, original), initial.values)
         self.assertEqual(self.status, baseline)
+
+    def test_backup_scope_checks_usb_revision_firmware_and_report_layout(self):
+        initial = settings.read_settings()
+        name = backups.save_backup(initial)
+        for different in (
+            replace(initial, _firmware_number=18196),
+            replace(initial, identity=replace(initial.identity, usb_revision="0200")),
+            replace(initial, identity=replace(initial.identity, descriptor_sha256="a" * 64)),
+        ):
+            with self.subTest(different=different):
+                self.assertEqual(backups.list_backups(different), [])
+                with self.assertRaisesRegex(ValueError, "unavailable"):
+                    backups.load_backup(different, name)
 
     def test_vendor_ranges_gate_new_fields(self):
         snapshot = settings.read_settings()
@@ -196,7 +244,19 @@ class WheelbaseSettingsTest(unittest.TestCase):
             settings.apply_settings(snapshot, {"ff_strength": 80})
         self.assertEqual(self.writes, [])
 
-    def test_other_firmware_has_legacy_readback_only(self):
+    def test_unverified_firmware_with_valid_matching_layout_can_apply_and_save_backup(self):
+        pack_into("<H", self.status, 58, 18196)
+        initial = settings.read_settings()
+        self.assertEqual(initial.firmware, "v196")
+        self.assertTrue(initial.writable)
+        self.assertFalse(initial.verified_firmware)
+        self.assertFalse(settings._supports_writes(PROFILE, 18196))
+        changed = settings.apply_settings(initial, {"smoothness": 4})
+        self.assertEqual(changed.values["smoothness"], 4)
+        name, = backups.list_backups(initial)
+        self.assertEqual(backups.load_backup(initial, name), initial.values)
+
+    def test_other_firmware_with_invalid_full_report_has_basic_readback_only(self):
         pack_into("<H", self.status, 58, 18196)
         self.status[50] = 255
         snapshot = settings.read_settings()
@@ -284,15 +344,18 @@ class WheelbaseSettingsTest(unittest.TestCase):
     def test_partial_failure_reports_confirmed_changes_and_halts_later_groups(self):
         snapshot = settings.read_settings()
         self.incomplete_write = 2
-        with self.assertRaisesRegex(OSError, "Some changes were confirmed.*Read the wheelbase again"):
+        with self.assertRaisesRegex(OSError, "Some changes were confirmed.*Before-change backup"):
             settings.apply_settings(snapshot, {"ff_strength": 85, "feedback_detail": 7, "filter_level": 4})
         self.assertEqual([packet[:2] for packet in self.writes], [b"\x80\x01", b"\x80\x02"])
-        self.assertEqual(settings.read_settings().values, snapshot.values | {"ff_strength": 85})
+        partially_applied = settings.read_settings()
+        self.assertEqual(partially_applied.values, snapshot.values | {"ff_strength": 85})
+        name, = backups.list_backups(partially_applied)
+        self.assertEqual(backups.load_backup(partially_applied, name), snapshot.values)
 
     def test_unconfirmed_write_never_sends_a_second_report(self):
         snapshot = settings.read_settings()
         self.emulate_write = False
-        with self.assertRaisesRegex(OSError, "Read the wheelbase again"):
+        with self.assertRaisesRegex(OSError, "Refresh to read the current settings"):
             settings.apply_settings(snapshot, {"ff_strength": 80, "feedback_detail": 14, "filter_level": 7})
         self.assertEqual(len(self.writes), 1)
         self.emulate_write = True

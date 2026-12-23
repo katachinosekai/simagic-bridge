@@ -20,7 +20,8 @@ for resource in simagic_ffb_gui.py wheel_probe.py motor.py alpha_profile.py loca
     install -m 644 -- "$source_dir/app/$resource" "$runtime_dir/$resource"
 done
 for resource in setup_bootstrap.py setup_requirements.py setup_admin.py \
-    wheelbase_settings.py wheelbase_widget.py wheelbase_presets.py gts_lighting.py gts_lighting_widget.py \
+    wheelbase_settings.py wheelbase_widget.py wheelbase_presets.py wheelbase_backups.py \
+    gts_lighting.py gts_lighting_widget.py \
     gts_rpm.py gts_rpm_matrix.py rpm_telemetry.py \
     app_updater.py update_widget.py install_bridge.py setting_help.py gts_wheel_map.py; do
     install -m 644 -- "$source_dir/app/$resource" "$runtime_dir/$resource"

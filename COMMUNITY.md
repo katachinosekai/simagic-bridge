@@ -131,13 +131,22 @@ Edit the values, click **Apply changes**, and review the confirmation. The
 app reads the device again after applying the changes. The base's FFB
 strength and the game's gain are separate settings.
 
+The app saves a local backup of the wheelbase's current settings before it
+writes any changes. Use **Restore from backup** to select a backup for the
+matching model, USB revision, report layout, and firmware. Review and
+confirm the changes. The restore also creates a fresh backup.
+
 On the verified Alpha Ultimate firmware, you can tune steering range and
 end stops, Max Torque, Smoothness, Feedback Frequency, and individual
 mechanical and game effects. Max Torque is stored as a percentage and
 shows its nominal equivalent in N·m. Use **Save as…** to save the displayed values on this PC.
 **Load** stages a preset for review before **Apply changes** writes it to
 the wheelbase. Power-cycle persistence of device settings has yet to be
-tested. The firmware link opens SIMAGIC's download center.
+tested. Writes are verified on Alpha Ultimate v195 with USB revision 0210.
+Other firmware versions can use the editor when the same USB layout and
+revision pass the settings checks. The app marks those versions as unverified
+and shows the notice again before applying changes. The firmware link opens
+SIMAGIC's download center.
 
 ## GTS lighting
 

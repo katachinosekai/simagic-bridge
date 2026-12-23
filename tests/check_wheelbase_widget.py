@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QLabel, QMessageBox
 
 import wheelbase_settings
 import wheelbase_presets
+import wheelbase_backups
 from wheelbase_widget import FIRMWARE_DOWNLOAD_URL, WheelbaseWidget
 
 
@@ -125,6 +126,32 @@ class WheelbaseWidgetTest(unittest.TestCase):
         self.assertEqual(self.field.value(), value)
         self.assertFalse(self.widget.apply_button.isEnabled())
         self.apply.assert_not_called()
+
+    def test_restore_shows_backup_changes_and_uses_the_normal_apply_path(self):
+        self.snapshot._firmware_number = 18196
+        self.snapshot.firmware = "v196"
+        self.snapshot.verified_firmware = False
+        self.snapshot.writable = True
+        self.snapshot.identity = SimpleNamespace(usb_revision="0210", descriptor_sha256="a" * 64)
+        backed_up_values = self.snapshot.values | {self.key: self.snapshot.values[self.key] + 1}
+        backup_snapshot = SimpleNamespace(**(vars(self.snapshot) | {"values": backed_up_values}))
+        name = wheelbase_backups.save_backup(backup_snapshot)
+        self.refresh()
+        self.assertTrue(self.widget.unverified_notice.isVisible())
+        self.assertTrue(self.field.isEnabled())
+        self.assertTrue(self.widget.restore_button.isEnabled())
+        self.apply.return_value = backup_snapshot
+        with (patch.object(QInputDialog, "getItem", return_value=(wheelbase_backups.backup_label(name), True)),
+              patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as confirm):
+            self.widget.restore_button.click()
+            self.apply.assert_not_called()
+            self.assertIn("Unverified firmware v196", confirm.call_args.args[2])
+            self.assertIn(wheelbase_settings.SETTINGS[self.key][0], confirm.call_args.args[2])
+            confirm.return_value = QMessageBox.StandardButton.Apply
+            self.widget.restore_button.click()
+            self.wait_for(lambda: not self.widget.busy)
+        self.apply.assert_called_once_with(self.snapshot, {self.key: backed_up_values[self.key]})
+        self.assertEqual(self.field.value(), backed_up_values[self.key])
 
     def test_failed_apply_requires_a_new_snapshot_before_editing(self):
         self.refresh()
