@@ -18,14 +18,24 @@ function show(index) {
   position.textContent = `${active + 1} of ${previews.length}`;
 }
 
+function openPreview(index) {
+  returnFocus = previews[index];
+  show(index);
+  if (!dialog.open) dialog.showModal();
+}
+
+function openLinkedPreview() {
+  if (typeof dialog.showModal !== "function" || !location.hash) return;
+  const index = previews.findIndex((preview) => `#${preview.id}` === location.hash);
+  if (index !== -1) openPreview(index);
+}
+
 for (const [index, preview] of previews.entries()) {
   preview.addEventListener("click", (event) => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
         typeof dialog.showModal !== "function") return;
     event.preventDefault();
-    returnFocus = preview;
-    show(index);
-    dialog.showModal();
+    openPreview(index);
   });
 }
 
@@ -67,3 +77,6 @@ dialog.addEventListener("close", () => {
   }
   returnFocus?.focus();
 });
+
+window.addEventListener("hashchange", openLinkedPreview);
+openLinkedPreview();
