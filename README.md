@@ -44,18 +44,18 @@ including [Nobara's Easy Anti-Cheat (EAC) kernel](https://wiki.nobaraproject.org
 <table>
   <tr>
     <td align="center">
-      <img src="docs/images/bridge-window.png" width="360" alt="Bridge tab with wheel detection and start and stop controls"><br>Bridge
+      <picture><img src="docs/images/bridge-window.png" width="360" alt="Bridge tab with Full force feedback selected"></picture><br>Bridge
     </td>
     <td align="center">
-      <img src="docs/images/steam-launch-options.png" width="360" alt="Steam launch command with helper and Proton options"><br>Steam launch options
+      <picture><img src="docs/images/steam-launch-options.png" width="360" alt="Steam launch command with helper and Proton options"></picture><br>Steam launch options
     </td>
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/images/wheelbase-settings.png" width="360" alt="Wheelbase Settings tab with steering and force feedback controls"><br>Wheelbase Settings
+      <picture><img src="docs/images/wheelbase-settings.png" width="360" alt="Wheelbase Settings tab with steering and force feedback controls"></picture><br>Wheelbase Settings
     </td>
     <td align="center">
-      <img src="docs/images/gts-lighting.png" width="360" alt="GTS Lighting tab with the wheel diagram, RPM sliders, and redline colors"><br>GTS Lighting
+      <picture><img src="docs/images/gts-lighting.png" width="360" alt="GTS Lighting tab with the wheel diagram, RPM sliders, and redline colors"></picture><br>GTS Lighting
     </td>
   </tr>
 </table>
