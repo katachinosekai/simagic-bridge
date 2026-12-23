@@ -84,6 +84,49 @@ Windows launchers and dialogs.
 Proton options start unchecked. Copy the resulting command into the game's
 Steam launch options to apply the selected settings to that game.
 
+In the game's **Properties → Launch Options**, enter:
+
+```text
+"$HOME/.local/bin/simagic-ffb-run" -- %command%
+```
+
+If you already use launch helpers, put them after `--` and keep a single
+`%command%`:
+
+```text
+MANGOHUD=1 "$HOME/.local/bin/simagic-ffb-run" -- gamemoderun obs-gamecapture %command%
+```
+
+The wrapper waits for the virtual wheel before running the game. By default,
+it gives the virtual wheel the Alpha Ultimate's input device name and model
+identifiers and uses Bubblewrap to mask the physical wheel's device nodes
+for the game launch. Select your original Alpha Ultimate controls preset in
+Content Manager. The bridge handles constant-force steering and
+damping.
+
+If a GUI or terminal bridge is already ready, Steam can reuse it and leave it
+running. Use the controls preset for that bridge's identity. An explicit
+force mapping, such as the 20% trial, requires a matching running bridge.
+If Steam reports a mismatch, stop the local bridge before retrying.
+
+Steam owns the lifetime of bridges it starts. The default log at
+`~/.local/state/assetto-corsa-ffb/steam.log` also reports bridge loss during
+a game. Relaunch the game to restore the virtual controller after a loss.
+
+### Wheel identity options
+
+Add one of these options before `--`:
+
+- `--native-identity` selects the default behavior explicitly.
+- `--hide-physical` uses the legacy virtual wheel identity when starting a
+  bridge and masks the physical wheel for the game.
+- `--virtual-identity` uses the legacy virtual wheel identity when starting a
+  bridge and leaves the physical wheel visible.
+
+For the legacy identity, select **Assetto Corsa Virtual FFB** in Content Manager
+or **Assetto Corsa FFB Probe Wheel** in another game's controls.
+Restart the game wrapper after reconnecting the wheel.
+
 ## Wheelbase settings
 
 The app reads the verified Alpha Ultimate's firmware version and device
